@@ -1,6 +1,6 @@
 // Garde l'appli et les pochettes sur le téléphone pour qu'elle s'ouvre sans connexion.
 // Changer SHELL à chaque mise à jour des fichiers.
-const SHELL = 'poche-2';
+const SHELL = 'poche-3';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'id3.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png'];
 
 self.addEventListener('install', e => {

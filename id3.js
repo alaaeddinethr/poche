@@ -33,6 +33,9 @@ function picture(b, v22) {
   return new Blob([b.subarray(i + (wide ? 2 : 1))], { type });
 }
 
+// Fin de la zone, remplissage ou début d'une autre information
+const frameAt = (b, i) => i === b.length || (i < b.length && (b[i] === 0 ? !b[i + 1] && !b[i + 2] && !b[i + 3] : /^[A-Z][A-Z0-9]{3}$/.test(latin(b.subarray(i, i + 4)))));
+
 async function readId3(file, head) {
   const version = head[3], flags = head[5];
   let b = await bytes(file, 10, 10 + synchsafe(head, 6));
@@ -42,8 +45,9 @@ async function readId3(file, head) {
   const v22 = version === 2, header = v22 ? 6 : 10, out = {};
   while (i + header < b.length && b[i]) {
     const id = latin(b.subarray(i, i + (v22 ? 3 : 4)));
-    const size = v22 ? (b[i + 3] << 16) | (b[i + 4] << 8) | b[i + 5]
-      : version === 4 ? synchsafe(b, i + 4) : u32(b, i + 4);
+    let size = v22 ? (b[i + 3] << 16) | (b[i + 4] << 8) | b[i + 5] : u32(b, i + 4);
+    // En v2.4 la taille est codée sur 7 bits, sauf dans des fichiers d'anciens iTunes : on garde celle qui tombe juste.
+    if (version === 4 && (frameAt(b, i + 10 + synchsafe(b, i + 4)) || !frameAt(b, i + 10 + size))) size = synchsafe(b, i + 4);
     let data = b.subarray(i + header, i + header + size);
     if (version === 4) {
       if (b[i + 9] & 1) data = data.subarray(4);
