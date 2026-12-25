@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Poche</title>
+<meta name="description" content="Ta musique dans la poche, même sans wifi.">
+<meta name="theme-color" content="#dbe5f0">
+<meta name="apple-mobile-web-app-title" content="Poche">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg hidden>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12-7.5a1 1 0 0 0 0-1.72l-12-7.5A1 1 0 0 0 7 4.500z" fill="currentColor"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M6 4h4v16H6zM14 4h4v16h-4z" fill="currentColor"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="M5 5v14l10-7zM16 5h3v14h-3z" fill="currentColor"/></symbol>
+  <symbol id="i-prev" viewBox="0 0 24 24"><path d="M19 5v14L9 12zM5 5h3v14H5z" fill="currentColor"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 13 4.500 4.500L19 7"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3.500"/></symbol>
+  <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20S4 15 4 9.200A4.200 4.200 0 0 1 12 7a4.200 4.200 0 0 1 8 2.200C20 15 12 20 12 20z"/></symbol>
+  <symbol id="i-shuffle" viewBox="0 0 24 24"><path d="M3 7h3.500c5 0 6 10 11 10H21m-3-3 3 3-3 3M3 17h3.500c1.700 0 2.900-1.100 3.900-2.700M13.500 9.700C14.500 8.100 15.800 7 17.500 7H21m-3-3 3 3-3 3"/></symbol>
+  <symbol id="i-repeat" viewBox="0 0 24 24"><path d="M4 12V9.500A2.500 2.500 0 0 1 6.500 7H20m-3-3 3 3-3 3M20 12v2.500a2.500 2.500 0 0 1-2.500 2.500H4m3 3-3-3 3-3"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><path d="M10.500 17a6.500 6.500 0 1 0 0-13 6.500 6.500 0 0 0 0 13zm5-1.500L20 20"/></symbol>
+  <symbol id="i-pocket" viewBox="0 0 24 24"><path d="M4 5h16v11l-8 4-8-4zM4 9h16"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+</svg>
+
+<main id="view" tabindex="-1"></main>
+
+<div id="dock">
+  <div id="mini" hidden></div>
+  <nav aria-label="Navigation">
+    <button data-act="tab" data-tab="discover"><svg><use href="#i-search"/></svg>Découvrir</button>
+    <button data-act="tab" data-tab="library"><svg><use href="#i-pocket"/></svg>Ma poche</button>
+    <button data-act="import"><svg><use href="#i-plus"/></svg>Importer</button>
+  </nav>
+</div>
+
+<dialog id="sheet" aria-label="Détails"></dialog>
+<dialog id="full" aria-label="Lecture en cours"></dialog>
+<div id="toast" popover="manual" role="status"></div>
+<input id="file" type="file" multiple accept="audio/*,.mp3,.m4a,.aac,.wav,.flac" hidden>
+<audio id="audio" preload="auto"></audio>
+<script type="module" src="app.js"></script>
+</body>
+</html>
