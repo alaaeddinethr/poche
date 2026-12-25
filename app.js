@@ -76,9 +76,11 @@ function cover(t) {
 }
 const img = src => `<img class="cover" src="${esc(src)}" alt="" loading="lazy" draggable="false">`;
 
-// Teint le jean avec la couleur dominante de la pochette, assez sombre pour garder le texte lisible
-async function dye(t) {
-  const root = document.documentElement.style;
+// Couleur dominante de la pochette, assez sombre pour garder le texte blanc lisible
+const colours = new Map();
+async function colourOf(t) {
+  if (colours.has(t.id)) return colours.get(t.id);
+  let colour = '#3a3a3a'; // pochette protégée ou illisible
   try {
     const im = new Image();
     im.src = cover(t);
@@ -95,15 +97,11 @@ async function dye(t) {
       bin[0] += d; bin[1] += d * hue; bin[2] += d * d / max;
     }
     const best = bins.reduce((a, b) => (b[0] > a[0] ? b : a));
-    if (t !== current()) return;
-    const hue = best[0] ? best[1] / best[0] : 215, sat = best[0] < grey / 2 ? 18 : Math.round(44 + 24 * Math.min(1, best[2] / best[0]));
-    root.setProperty('--tint', `hsl(${Math.round(hue)} ${sat}% 28%)`);
-    root.setProperty('--tint-deep', `hsl(${Math.round(hue)} ${sat}% 19%)`);
-  } catch { // pochette protégée ou illisible : jean bleu
-    if (t !== current()) return;
-    root.removeProperty('--tint');
-    root.removeProperty('--tint-deep');
-  }
+    const hue = best[0] ? best[1] / best[0] : 215, sat = best[0] < grey / 2 ? 8 : Math.round(44 + 24 * Math.min(1, best[2] / best[0]));
+    colour = `hsl(${Math.round(hue)} ${sat}% 28%)`;
+  } catch { /* on garde le gris */ }
+  colours.set(t.id, colour);
+  return colour;
 }
 
 /* ---------- Import de fichiers ---------- */
@@ -136,9 +134,7 @@ async function importFiles(files) {
   if (known) msg.push(`${known} déjà présent${known > 1 ? 's' : ''}.`);
   if (bad) msg.push(`${bad} fichier${bad > 1 ? 's' : ''} non lisible${bad > 1 ? 's' : ''} (formats acceptés : MP3, M4A, AAC, WAV, FLAC).`);
   if (msg.length) toast(msg.join(' '));
-  section = 'all';
-  openList = null;
-  filter = '';
+  if (ok) { tab = 'home'; detail = null; }
   render();
 }
 
@@ -198,6 +194,7 @@ async function load() {
   start();
   showTrack();
   prepareNext();
+  if (lib.has(t.id)) { t.played = Date.now(); write(['tracks'], s => s.put(t)).catch(e => console.warn(e)); }
 }
 const start = () => audio.play().catch(e => { if (e.name === 'NotAllowedError') toast('Appuie sur lecture pour démarrer.'); });
 
@@ -257,78 +254,131 @@ if ('mediaSession' in navigator) {
 
 /* ---------- Écrans ---------- */
 
-let section = 'all', openList = null, filter = '';
+let tab = 'home', detail = null, filter = '', chip = '';
 let shown = []; // titres affichés, dans l'ordre
 const plain = s => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+const count = n => `${n} chanson${n > 1 ? 's' : ''}`;
 
 const toggleBtn = cls => `<button class="icon ${cls}" data-act="toggle" aria-label="${audio.paused ? 'Lecture' : 'Pause'}">${icon(audio.paused ? 'play' : 'pause')}</button>`;
-
+const empty = (title, text, btn = '') => `<div class="empty"><h2>${title}</h2><p>${text}</p>${btn && `<div class="btns">${btn}</div>`}</div>`;
 const bars = '<span class="bars" aria-hidden="true"><i></i><i></i><i></i></span>';
 const row = (t, i) => `<li data-track="${esc(t.id)}" class="${current()?.id === t.id ? 'playing' : ''}">
-    <button class="main" data-act="play" data-i="${i}"><span class="thumb">${img(cover(t))}${bars}</span>
-      <span class="txt"><strong>${esc(t.title)}</strong><span>${esc(t.artist)}</span></span></button>
-    <button class="icon" data-act="menu" data-id="${esc(t.id)}" aria-label="Options pour ${esc(t.title)}">${icon('more')}</button></li>`;
-const pocket = (covers, inside) => `<section class="pocket"><div class="fan">${covers.reverse().map(img).join('')}</div>
-  <svg viewBox="0 0 340 200" aria-hidden="true"><defs><pattern id="twill" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(25)"><path d="M.5 0v5" stroke="#fff" stroke-opacity=".08"/></pattern></defs>
-    <path id="shape" class="denim" d="M0 14Q0 0 14 0H326Q340 0 340 14V140Q340 152 329 155L180 198Q170 201 160 198L11 155Q0 152 0 140Z"/><use href="#shape" style="fill:url(#twill)"/>
-    <path class="stitch" d="M11 13H329M11 23H329M11 34V138Q11 144 17 146L163 187Q170 189 177 187L323 146Q329 144 329 138V34"/></svg>
-  <div class="in">${inside}</div></section>`;
-function list() {
-  const albums = new Map(shown.map(t => [t.album || t.id, t]).reverse()); // une pochette par album
-  return `${pocket([...albums.values()].reverse().slice(0, 3).map(cover), `<p>${shown.length} chanson${shown.length > 1 ? 's' : ''}</p>
-      <div><button class="btn gold" data-act="playall">${icon('play')}Tout lire</button><button class="round" data-act="shuffleall" aria-label="Lecture aléatoire">${icon('shuffle')}</button></div>`)}${rows()}`;
-}
+    <button class="main" data-act="play" data-i="${i}">${img(cover(t))}
+      <span class="txt"><strong class="cut">${bars}${esc(t.title)}</strong><span class="sub cut">${esc(t.artist)}</span></span></button>
+    <button class="icon end" data-act="menu" data-id="${esc(t.id)}" aria-label="Options pour ${esc(t.title)}">${icon('more')}</button></li>`;
 const rows = () => `<ul class="rows">${shown.map(row).join('')}</ul>`;
-const empty = (title, text, btn = '') => `<div class="empty"><h2>${title}</h2><p>${text}</p><div class="btns">${btn}</div></div>`;
 
-const welcome = `${pocket([], `<p>Ta poche est vide</p><div><button class="btn gold" data-act="import">${icon('plus')}Importer des chansons</button></div>`)}
-  <div class="empty"><h2>Ajoute ta première chanson</h2>
+// Une page = { kind, id, name, sub, items, art }
+const tileArt = (cls, ic) => `<span class="tile-art ${cls}">${icon(ic)}</span>`;
+const PAGES = {
+  all: () => ({ name: 'Toutes les chansons', sub: 'Collection', items: tracks(), art: tileArt('all', 'note') }),
+  fav: () => ({ name: 'Favoris', sub: 'Collection', items: tracks().filter(t => t.fav), art: tileArt('fav', 'heart') }),
+  list: id => {
+    const p = playlists.find(x => x.id === id);
+    if (!p) return null;
+    const items = p.ids.map(x => lib.get(x)).filter(Boolean);
+    return { name: p.name, sub: 'Playlist', items, art: items.length ? img(cover(items[0])) : tileArt('', 'note') };
+  },
+  album: id => {
+    const items = tracks().filter(t => t.album === id);
+    const by = new Set(items.map(t => t.artist));
+    return items.length ? { name: id, sub: `Album • ${by.size > 1 ? 'Artistes variés' : items[0].artist}`, items, art: img(cover(items.find(t => t.cover) || items[0])) } : null;
+  },
+  artist: id => {
+    const items = tracks().filter(t => t.artist === id);
+    return items.length ? { name: id, sub: 'Artiste', items, art: `<span class="round">${img(cover(items.find(t => t.cover) || items[0]))}</span>` } : null;
+  },
+};
+const page = (kind, id = '') => { const p = PAGES[kind](id); return p && { ...p, kind, id }; };
+const names = key => [...new Set(tracks().map(t => t[key]).filter(Boolean))];
+const open = p => `data-act="open" data-kind="${p.kind}" data-id="${esc(p.id)}"`;
+
+const welcome = () => `<h1>${greeting()}</h1>${empty('Ajoute ta première chanson', 'Tes chansons restent sur ton téléphone et s’écoutent sans connexion.',
+  `<button class="btn green" data-act="import">${icon('plus')}Importer des chansons</button>`)}
+  <div class="empty"><h2>Comment faire</h2>
   <ol><li>Achète ou récupère ta chanson en MP3 ou M4A. Dans Safari, elle arrive dans Fichiers, dossier Téléchargements.</li>
   <li>Si c’est un fichier ZIP, touche-le dans Fichiers pour l’ouvrir.</li>
   <li>Reviens ici, touche Importer et choisis une ou plusieurs chansons.</li></ol></div>`;
+function greeting() {
+  const h = new Date().getHours();
+  return h >= 5 && h < 18 ? 'Bonjour' : 'Bonsoir';
+}
+const shelf = (title, cards) => (cards.length ? `<section class="shelf"><h2>${title}</h2><div>${cards.join('')}</div></section>` : '');
+const songCard = t => `<button data-act="playone" data-id="${esc(t.id)}">${img(cover(t))}<strong class="cut">${esc(t.title)}</strong><span class="sub cut">${esc(t.artist)}</span></button>`;
+const pageCard = p => `<button ${open(p)} class="${p.kind === 'artist' ? 'card-round' : ''}">${p.art}<strong class="cut">${esc(p.name)}</strong><span class="sub cut">${esc(p.sub.replace('Album • ', ''))}</span></button>`;
 
-function filtered() {
+function renderHome() {
+  if (!lib.size) return welcome();
+  const albums = names('album').map(a => page('album', a));
+  const quick = [page('all'), page('fav'), ...playlists.map(p => page('list', p.id)), ...albums].slice(0, 6);
+  const heard = tracks().filter(t => t.played).sort((a, b) => b.played - a.played).slice(0, 10);
+  return `<div class="head"><h1>${greeting()}</h1></div>
+    <div class="quick">${quick.map(p => `<button ${open(p)}>${p.art}<strong>${esc(p.name)}</strong></button>`).join('')}</div>
+    ${shelf('Écoutés récemment', heard.map(songCard))}
+    ${shelf('Ajoutés récemment', tracks().slice(0, 10).map(songCard))}
+    ${shelf('Tes albums', albums.slice(0, 12).map(pageCard))}
+    ${shelf('Tes artistes', names('artist').slice(0, 12).map(a => pageCard(page('artist', a))))}`;
+}
+
+const HUES = ['#d1105a', '#1d7a4c', '#6a3df0', '#c2410c', '#1e4fb8', '#8b2f8f', '#0f766e', '#9a5b13'];
+function results() {
   const words = plain(filter).split(/\s+/).filter(Boolean);
+  if (!words.length) {
+    const artists = names('artist');
+    return artists.length ? `<h2>Parcourir tes artistes</h2><div class="browse">${artists.map((a, i) => {
+      const p = page('artist', a);
+      return `<button ${open(p)} style="background:${HUES[i % HUES.length]}"><strong>${esc(a)}</strong>${img(cover(p.items.find(t => t.cover) || p.items[0]))}</button>`;
+    }).join('')}</div>` : empty('Rien à chercher pour l’instant', 'Importe des chansons pour les retrouver ici.');
+  }
   shown = tracks().filter(t => words.every(w => plain(`${t.title} ${t.artist} ${t.album}`).includes(w)));
-  return shown.length ? (words.length ? rows() : list()) : empty('Aucune chanson trouvée', 'Vérifie l’orthographe ou cherche un autre mot.');
+  return shown.length ? rows() : empty('Aucune chanson trouvée', 'Vérifie l’orthographe ou cherche un autre mot.');
+}
+const renderSearch = () => `<div class="head"><h1>Rechercher</h1></div>
+  <div class="search">${icon('search')}<input type="search" id="filter" value="${esc(filter)}" placeholder="Titre, artiste ou album" aria-label="Chercher dans mes chansons" enterkeyhint="search" autocomplete="off"></div>
+  <div id="results">${results()}</div>`;
+
+function renderLibrary() {
+  const chips = [['list', 'Playlists'], ['album', 'Albums'], ['artist', 'Artistes']];
+  const lists = [page('fav'), ...playlists.map(p => page('list', p.id))];
+  const albums = () => names('album').map(a => page('album', a)), artists = () => names('artist').map(a => page('artist', a));
+  const items = chip === 'list' ? lists : chip === 'album' ? albums() : chip === 'artist' ? artists() : [page('all'), ...lists, ...albums(), ...artists()];
+  return `<div class="head"><h1>Bibliothèque</h1><button class="icon end" data-act="newlist" aria-label="Créer une playlist">${icon('plus')}</button></div>
+    <div class="chips" role="group" aria-label="Filtrer">${chips.map(([v, n]) => `<button data-act="chip" data-v="${v}" aria-pressed="${v === chip}">${n}</button>`).join('')}</div>
+    ${items.length ? `<ul class="rows big">${items.map(p => `<li><button class="main ${p.kind === 'artist' ? 'round' : ''}" ${open(p)}>${p.art}
+      <span class="txt"><strong class="cut">${esc(p.name)}</strong><span class="sub cut">${esc(p.sub)}${p.kind === 'artist' ? '' : ` • ${count(p.items.length)}`}</span></span></button></li>`).join('')}</ul>`
+    : empty('Rien ici pour l’instant', 'Importe des chansons pour remplir ta bibliothèque.')}`;
+}
+
+function renderDetail(p) {
+  shown = p.items;
+  const first = p.items.find(t => t.cover) || p.items[0];
+  const none = p.kind === 'fav' ? empty('Aucun favori', 'Touche le cœur pendant la lecture d’une chanson pour la retrouver ici.')
+    : empty('Playlist vide', 'Ouvre le menu d’une chanson pour l’ajouter ici.');
+  const fixed = { all: '#0f6a3b', fav: '#4a35b0' }[p.kind];
+  view.style.setProperty('--head', fixed || colours.get(first?.id) || '#3a3a3a');
+  if (!fixed && first && !colours.has(first.id)) colourOf(first).then(c => { if (detail?.kind === p.kind && detail.id === p.id) view.style.setProperty('--head', c); });
+  return `<div class="hero"><button class="icon start" data-act="back" aria-label="Retour">${icon('back')}</button>${p.art}
+      <h1>${esc(p.name)}</h1><p class="sub">${esc(p.sub)} • ${count(p.items.length)}</p>
+      <div class="bar">${p.kind === 'list' ? `<button class="icon start" data-act="droplist" aria-label="Supprimer la playlist">${icon('trash')}</button>` : ''}
+        ${shown.length ? `<button class="icon ${p.kind === 'list' ? '' : 'start'}" data-act="shuffleall" aria-label="Lecture aléatoire">${icon('shuffle')}</button><button class="play" data-act="playall" aria-label="Tout lire">${icon('play')}</button>` : ''}</div></div>
+    ${shown.length ? rows() : none}`;
 }
 function render() {
-  const pl = section === 'lists' && playlists.find(p => p.id === openList);
-  let title = 'Ma poche', body;
-  if (section === 'all') {
-    body = lib.size ? `<div class="search">${icon('search')}<input type="search" id="filter" value="${esc(filter)}" placeholder="Titre, artiste ou album" aria-label="Chercher dans ma poche" enterkeyhint="search" autocomplete="off"></div>
-      <div id="results">${filtered()}</div>` : welcome;
-  } else if (section === 'fav') {
-    title = 'Favoris';
-    shown = tracks().filter(t => t.fav);
-    body = shown.length ? list() : empty('Aucun favori', 'Touche le cœur pendant la lecture d’une chanson pour la retrouver ici.');
-  } else if (pl) {
-    title = esc(pl.name);
-    shown = pl.ids.map(id => lib.get(id)).filter(Boolean);
-    body = `${shown.length ? list() : empty('Playlist vide', 'Ouvre le menu d’une chanson pour l’ajouter ici.')}
-      <button class="btn quiet more" data-act="droplist">Supprimer la playlist</button>`;
-  } else {
-    title = 'Playlists';
-    body = `${playlists.length ? `<ul class="tiles">${playlists.map(p => {
-      const items = p.ids.map(id => lib.get(id)).filter(Boolean), covers = items.slice(0, items.length > 3 ? 4 : 1);
-      return `<li><button data-act="openlist" data-id="${p.id}"><span class="mosaic">${covers.map(t => img(cover(t))).join('') || icon('list')}</span>
-        <strong>${esc(p.name)}</strong><span class="sub">${items.length} chanson${items.length > 1 ? 's' : ''}</span></button></li>`;
-    }).join('')}</ul>` : empty('Aucune playlist', 'Crée ta première playlist, puis ajoute des chansons depuis leur menu.')}
-      <button class="btn" data-act="newlist">Créer une playlist</button>`;
-  }
-  view.innerHTML = `<div class="head">${pl ? `<button class="icon" data-act="closelist" aria-label="Retour aux playlists">${icon('back')}</button>` : ''}<h1>${title}</h1></div>${body}`;
-  for (const b of document.querySelectorAll('nav [data-act=section]')) {
-    if (b.dataset.v === section) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  const p = detail && page(detail.kind, detail.id);
+  if (!p) detail = null;
+  view.innerHTML = p ? renderDetail(p) : { home: renderHome, search: renderSearch, library: renderLibrary }[tab]();
+  for (const b of document.querySelectorAll('nav [data-act=tab]')) {
+    if (b.dataset.v === tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   }
 }
 
 function showTrack() {
   const t = current();
   mini.hidden = false;
-  mini.innerHTML = `<button class="open" data-act="full" aria-label="Ouvrir le lecteur : ${esc(t.title)}"><span class="slot">${img(cover(t))}</span>
-    <span class="txt"><strong>${esc(t.title)}</strong><span>${esc(t.artist)}</span></span></button>${toggleBtn('')}
+  mini.innerHTML = `<button class="open" data-act="full" aria-label="Ouvrir le lecteur : ${esc(t.title)}">${img(cover(t))}
+    <span class="txt"><strong class="cut">${esc(t.title)}</strong><span class="sub cut">${esc(t.artist)}</span></span></button>${toggleBtn('')}
     <button class="icon" data-act="next" aria-label="Titre suivant">${icon('next')}</button><div class="seam"></div>`;
-  dye(t);
+  colourOf(t).then(c => { if (t === current()) document.documentElement.style.setProperty('--tint', c); });
   if (full.open) renderFull();
   for (const li of document.querySelectorAll('[data-track]')) li.classList.toggle('playing', li.dataset.track === t.id);
   if ('mediaSession' in navigator) {
@@ -340,11 +390,12 @@ function showTrack() {
 function renderFull() {
   const t = current(), saved = lib.get(t.id);
   const reps = { off: 'désactivée', all: 'toute la liste', one: 'ce titre' };
-  full.innerHTML = `<div class="top"><button class="icon" data-act="closefull" aria-label="Fermer le lecteur">${icon('close')}</button></div>
+  full.innerHTML = `<div class="top"><button class="icon" data-act="closefull" aria-label="Fermer le lecteur">${icon('close')}</button><p class="cut">${esc(t.album || 'Lecture en cours')}</p>
+      ${saved ? `<button class="icon" data-act="menu" data-id="${esc(t.id)}" aria-label="Options">${icon('more')}</button>` : '<span class="icon"></span>'}</div>
     <div class="art">${img(cover(t))}</div>
-    <div class="flap"><div class="in">
-      <div class="title"><div><h2>${esc(t.title)}</h2><p>${esc(t.artist)}</p></div>
-        ${saved ? `<button class="icon" data-act="fav" data-id="${esc(t.id)}" aria-pressed="${saved.fav}" aria-label="Favori">${icon('heart')}</button>` : ''}</div>
+    <div class="in">
+      <div class="title"><div><h2 class="cut">${esc(t.title)}</h2><p class="cut">${esc(t.artist)}</p></div>
+        ${saved ? `<button class="icon end" data-act="fav" data-id="${esc(t.id)}" aria-pressed="${saved.fav}" aria-label="Favori">${icon('heart')}</button>` : ''}</div>
       <div class="seekbar"><div class="seam"></div><input id="seek" type="range" min="0" max="${audio.duration || 1}" step="any" value="${audio.currentTime}" aria-label="Position dans le titre"></div>
       <div class="times"><span id="t0">${time(audio.currentTime)}</span><span id="t1">${time(audio.duration)}</span></div>
       <div class="ctrl">
@@ -353,7 +404,7 @@ function renderFull() {
         ${toggleBtn('big')}
         <button class="icon skip" data-act="next" aria-label="Titre suivant">${icon('next')}</button>
         <button class="icon" data-act="repeat" aria-pressed="${repeat !== 'off'}" aria-label="Répétition : ${reps[repeat]}">${icon('repeat')}${repeat === 'one' ? '<sup>1</sup>' : ''}</button>
-      </div></div></div>`;
+      </div></div>`;
 }
 
 const closeBtn = `<div class="top"><button class="icon" data-act="closesheet" aria-label="Fermer">${icon('close')}</button></div>`;
@@ -363,7 +414,7 @@ function openSheet(html) {
   sheet.scrollTop = 0;
 }
 function openMenu(id) {
-  const t = lib.get(id), pl = section === 'lists' && openList;
+  const t = lib.get(id), pl = detail?.kind === 'list';
   const item = (act, ic, text, more = '') => `<li><button data-act="${act}" data-id="${esc(id)}" ${more}>${icon(ic)}<span>${text}</span></button></li>`;
   openSheet(`<div class="song">${img(cover(t))}<div><h2>${esc(t.title)}</h2><p class="sub">${esc(t.artist)}</p></div></div><ul class="menu">
     ${item('fav', 'heart', t.fav ? 'Retirer des favoris' : 'Ajouter aux favoris', `aria-pressed="${t.fav}"`)}
@@ -403,11 +454,13 @@ const actions = {
     render();
   },
   menu: d => openMenu(d.id),
-  section: d => { section = d.v; openList = null; render(); scrollTo(0, 0); },
-  openlist: d => { openList = d.id; render(); },
-  closelist: () => { openList = null; render(); },
+  tab: d => { tab = d.v; detail = null; render(); scrollTo(0, 0); },
+  chip: d => { chip = chip === d.v ? '' : d.v; render(); },
+  open: d => { detail = { kind: d.kind, id: d.id, from: scrollY }; render(); scrollTo(0, 0); },
+  back: () => { const y = detail.from; detail = null; render(); scrollTo(0, y); },
+  playone: d => { const all = tracks(); playList(all, all.findIndex(t => t.id === d.id)); },
   newlist: d => {
-    openSheet(`<h2>Nouvelle playlist</h2><form data-form="list" data-id="${esc(d.id || '')}"><input class="field" name="name" required maxlength="60" placeholder="Nom de la playlist" aria-label="Nom de la playlist" autocomplete="off"><div class="btns"><button class="btn">Créer la playlist</button></div></form>`);
+    openSheet(`<h2>Nouvelle playlist</h2><form data-form="list" data-id="${esc(d.id || '')}"><input class="field" name="name" required maxlength="60" placeholder="Nom de la playlist" aria-label="Nom de la playlist" autocomplete="off"><div class="btns"><button class="btn green">Créer la playlist</button></div></form>`);
     sheet.querySelector('.field').focus();
   },
   addto: async d => {
@@ -415,20 +468,23 @@ const actions = {
     p.ids.push(d.id);
     await savePlaylist(p);
     sheet.close();
+    render();
     toast(`Ajouté à « ${p.name} ».`);
   },
   unlist: async d => {
-    const p = playlists.find(x => x.id === openList);
+    const p = playlists.find(x => x.id === detail.id);
     p.ids = p.ids.filter(x => x !== d.id);
     await savePlaylist(p);
     sheet.close();
     render();
   },
-  droplist: async (d, b) => {
-    if (!confirmed(b, 'Confirmer la suppression')) return;
-    await write(['playlists'], s => s.delete(openList));
-    playlists = playlists.filter(p => p.id !== openList);
-    openList = null;
+  droplist: () => openSheet(`<h2>Supprimer la playlist ?</h2><p class="sub">Les chansons restent dans ta bibliothèque.</p><div class="btns"><button class="btn" data-act="dropyes">Supprimer</button></div>`),
+  dropyes: async () => {
+    const { id } = detail;
+    await write(['playlists'], s => s.delete(id));
+    playlists = playlists.filter(p => p.id !== id);
+    detail = null;
+    sheet.close();
     render();
   },
   remove: async (d, b) => {
@@ -471,7 +527,7 @@ document.addEventListener('submit', async e => {
   render();
   toast(`Playlist « ${name} » créée.`);
 });
-view.addEventListener('input', e => { if (e.target.id === 'filter') { filter = e.target.value; $('#results').innerHTML = filtered(); } });
+view.addEventListener('input', e => { if (e.target.id === 'filter') { filter = e.target.value; $('#results').innerHTML = results(); } });
 view.addEventListener('keydown', e => { if (e.target.id === 'filter' && e.key === 'Enter') e.target.blur(); });
 full.addEventListener('input', e => { if (e.target.id === 'seek') { seeking = true; $('#t0').textContent = time(Number(e.target.value)); progress(e.target.value / e.target.max); } });
 full.addEventListener('change', e => { if (e.target.id === 'seek') { seeking = false; audio.currentTime = Number(e.target.value); } });
@@ -500,7 +556,5 @@ for (const type of ['pointerup', 'pointercancel']) full.addEventListener(type, e
 $('#file').onchange = async e => { const files = [...e.target.files]; e.target.value = ''; if (files.length) await importFiles(files); };
 document.addEventListener('error', e => { if (e.target.matches?.('img.cover') && !e.target.src.endsWith('icon-192.png')) e.target.src = 'icon-192.png'; }, true);
 
-document.body.classList.add('fresh'); // les pochettes sortent de la poche à l'ouverture seulement
 render();
-setTimeout(() => document.body.classList.remove('fresh'), 1200);
 navigator.serviceWorker?.register('sw.js').catch(e => console.error(e));
