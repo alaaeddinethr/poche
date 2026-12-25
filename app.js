@@ -53,13 +53,58 @@ const saveError = e => (e?.name === 'QuotaExceededError'
   ? 'Plus assez de place sur le téléphone. Supprime des titres et réessaie.'
   : 'Ce fichier n’a pas pu être enregistré. Réessaie.');
 
+// Chanson sans pochette : un motif coloré, toujours le même pour un même album
+const INKS = [['#d9573f', '#ffd9a0'], ['#2c7a6b', '#f7d774'], ['#f0a7b8', '#8a2f4f'], ['#f4b13e', '#234372'], ['#6d5bb0', '#ffc9b5'], ['#7db7dd', '#1d3b66']];
+const SHAPES = [
+  '<circle cx="50" cy="104" r="62"/><circle cx="50" cy="26" r="13"/>',
+  '<path d="M0 0h50a50 50 0 0 1 0 100H0z"/>',
+  '<path d="M0 78q25-30 50 0t50 0v22H0zM0 44q25-30 50 0t50 0v14q-25 30-50 0t-50 0z"/>',
+  '<path d="M0 100 100 0v44L44 100zM0 56 56 0H20L0 20z"/>',
+  '<path fill-rule="evenodd" d="M50 8a42 42 0 1 0 0 84 42 42 0 0 0 0-84zm0 27a15 15 0 1 1 0 30 15 15 0 0 1 0-30z"/>',
+];
+function motif(t) {
+  let h = 7;
+  for (const c of t.album || t.id) h = (h * 31 + c.codePointAt(0)) >>> 0;
+  const [back, front] = INKS[h % INKS.length];
+  return `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300" viewBox="0 0 100 100"><path fill="${back}" d="M0 0h100v100H0z"/><g fill="${front}">${SHAPES[(h >>> 8) % SHAPES.length]}</g></svg>`)}`;
+}
 const coverUrls = new Map();
 function cover(t) {
-  if (!(t.cover instanceof Blob)) return t.cover || 'icon-192.png';
-  if (!coverUrls.has(t.id)) coverUrls.set(t.id, URL.createObjectURL(t.cover));
+  if (typeof t.cover === 'string' && t.cover) return t.cover;
+  if (!coverUrls.has(t.id)) coverUrls.set(t.id, t.cover ? URL.createObjectURL(t.cover) : motif(t));
   return coverUrls.get(t.id);
 }
-const img = src => `<img class="cover" src="${esc(src)}" alt="" loading="lazy">`;
+const img = src => `<img class="cover" src="${esc(src)}" alt="" loading="lazy" draggable="false">`;
+
+// Teint le jean avec la couleur dominante de la pochette, assez sombre pour garder le texte lisible
+async function dye(t) {
+  const root = document.documentElement.style;
+  try {
+    const im = new Image();
+    im.src = cover(t);
+    await im.decode();
+    const c = document.createElement('canvas'), n = c.width = c.height = 24, g = c.getContext('2d');
+    g.drawImage(im, 0, 0, n, n);
+    const px = g.getImageData(0, 0, n, n).data, bins = Array.from({ length: 12 }, () => [0, 0, 0]);
+    let grey = 0;
+    for (let i = 0; i < px.length; i += 4) {
+      const [r, v, b] = [px[i] / 255, px[i + 1] / 255, px[i + 2] / 255], max = Math.max(r, v, b), d = max - Math.min(r, v, b);
+      grey += 0.12;
+      if (d < 0.08) continue;
+      const hue = 60 * (max === r ? ((v - b) / d + 6) % 6 : max === v ? (b - r) / d + 2 : (r - v) / d + 4), bin = bins[Math.floor(hue / 30) % 12];
+      bin[0] += d; bin[1] += d * hue; bin[2] += d * d / max;
+    }
+    const best = bins.reduce((a, b) => (b[0] > a[0] ? b : a));
+    if (t !== current()) return;
+    const hue = best[0] ? best[1] / best[0] : 215, sat = best[0] < grey / 2 ? 18 : Math.round(44 + 24 * Math.min(1, best[2] / best[0]));
+    root.setProperty('--tint', `hsl(${Math.round(hue)} ${sat}% 28%)`);
+    root.setProperty('--tint-deep', `hsl(${Math.round(hue)} ${sat}% 19%)`);
+  } catch { // pochette protégée ou illisible : jean bleu
+    if (t !== current()) return;
+    root.removeProperty('--tint');
+    root.removeProperty('--tint-deep');
+  }
+}
 
 /* ---------- Import de fichiers ---------- */
 
@@ -179,6 +224,7 @@ audio.onerror = () => {
 };
 audio.onplay = audio.onpause = () => {
   const playing = !audio.paused;
+  document.body.classList.toggle('is-playing', playing);
   for (const b of document.querySelectorAll('[data-act=toggle]')) {
     b.innerHTML = icon(playing ? 'pause' : 'play');
     b.setAttribute('aria-label', playing ? 'Pause' : 'Lecture');
@@ -186,9 +232,11 @@ audio.onplay = audio.onpause = () => {
   if ('mediaSession' in navigator) navigator.mediaSession.playbackState = playing ? 'playing' : 'paused';
 };
 let seeking = false;
+const progress = x => document.documentElement.style.setProperty('--p', `${(x * 100).toFixed(2)}%`);
 audio.ontimeupdate = audio.ondurationchange = () => {
   const s = $('#seek'), d = audio.duration;
   if (!Number.isFinite(d)) return;
+  if (!seeking) progress(audio.currentTime / d);
   if (s && !seeking) {
     s.max = d;
     s.value = audio.currentTime;
@@ -215,25 +263,34 @@ const plain = s => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 
 const toggleBtn = cls => `<button class="icon ${cls}" data-act="toggle" aria-label="${audio.paused ? 'Lecture' : 'Pause'}">${icon(audio.paused ? 'play' : 'pause')}</button>`;
 
+const bars = '<span class="bars" aria-hidden="true"><i></i><i></i><i></i></span>';
 const row = (t, i) => `<li data-track="${esc(t.id)}" class="${current()?.id === t.id ? 'playing' : ''}">
-    <button class="main" data-act="play" data-i="${i}">${img(cover(t))}
+    <button class="main" data-act="play" data-i="${i}"><span class="thumb">${img(cover(t))}${bars}</span>
       <span class="txt"><strong>${esc(t.title)}</strong><span>${esc(t.artist)}</span></span></button>
     <button class="icon" data-act="menu" data-id="${esc(t.id)}" aria-label="Options pour ${esc(t.title)}">${icon('more')}</button></li>`;
-const list = () => `<div class="btns"><button class="btn" data-act="playall">${icon('play')}Tout lire</button><button class="btn quiet" data-act="shuffleall">${icon('shuffle')}Aléatoire</button></div>
-  <ul class="rows">${shown.map(row).join('')}</ul>`;
+const pocket = (covers, inside) => `<section class="pocket"><div class="fan">${covers.reverse().map(img).join('')}</div>
+  <svg viewBox="0 0 340 200" aria-hidden="true"><defs><pattern id="twill" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(25)"><path d="M.5 0v5" stroke="#fff" stroke-opacity=".08"/></pattern></defs>
+    <path id="shape" class="denim" d="M0 14Q0 0 14 0H326Q340 0 340 14V140Q340 152 329 155L180 198Q170 201 160 198L11 155Q0 152 0 140Z"/><use href="#shape" style="fill:url(#twill)"/>
+    <path class="stitch" d="M11 13H329M11 23H329M11 34V138Q11 144 17 146L163 187Q170 189 177 187L323 146Q329 144 329 138V34"/></svg>
+  <div class="in">${inside}</div></section>`;
+function list() {
+  const albums = new Map(shown.map(t => [t.album || t.id, t]).reverse()); // une pochette par album
+  return `${pocket([...albums.values()].reverse().slice(0, 3).map(cover), `<p>${shown.length} chanson${shown.length > 1 ? 's' : ''}</p>
+      <div><button class="btn gold" data-act="playall">${icon('play')}Tout lire</button><button class="round" data-act="shuffleall" aria-label="Lecture aléatoire">${icon('shuffle')}</button></div>`)}${rows()}`;
+}
+const rows = () => `<ul class="rows">${shown.map(row).join('')}</ul>`;
 const empty = (title, text, btn = '') => `<div class="empty"><h2>${title}</h2><p>${text}</p><div class="btns">${btn}</div></div>`;
 
-const welcome = `<div class="empty"><h2>Ajoute tes chansons</h2>
-  <p>Poche lit les fichiers audio que tu possèdes et les garde sur ton téléphone, sans connexion.</p>
+const welcome = `${pocket([], `<p>Ta poche est vide</p><div><button class="btn gold" data-act="import">${icon('plus')}Importer des chansons</button></div>`)}
+  <div class="empty"><h2>Ajoute ta première chanson</h2>
   <ol><li>Achète ou récupère ta chanson en MP3 ou M4A. Dans Safari, elle arrive dans Fichiers, dossier Téléchargements.</li>
   <li>Si c’est un fichier ZIP, touche-le dans Fichiers pour l’ouvrir.</li>
-  <li>Reviens ici, touche le bouton ci-dessous et choisis une ou plusieurs chansons.</li></ol>
-  <div class="btns"><button class="btn" data-act="import">${icon('plus')}Importer des chansons</button></div></div>`;
+  <li>Reviens ici, touche Importer et choisis une ou plusieurs chansons.</li></ol></div>`;
 
 function filtered() {
   const words = plain(filter).split(/\s+/).filter(Boolean);
   shown = tracks().filter(t => words.every(w => plain(`${t.title} ${t.artist} ${t.album}`).includes(w)));
-  return shown.length ? list() : empty('Aucune chanson trouvée', 'Vérifie l’orthographe ou cherche un autre mot.');
+  return shown.length ? (words.length ? rows() : list()) : empty('Aucune chanson trouvée', 'Vérifie l’orthographe ou cherche un autre mot.');
 }
 function render() {
   const pl = section === 'lists' && playlists.find(p => p.id === openList);
@@ -252,10 +309,10 @@ function render() {
       <button class="btn quiet more" data-act="droplist">Supprimer la playlist</button>`;
   } else {
     title = 'Playlists';
-    body = `${playlists.length ? `<ul class="rows">${playlists.map(p => {
-      const items = p.ids.filter(id => lib.has(id));
-      return `<li><button class="main" data-act="openlist" data-id="${p.id}">${img(items.length ? cover(lib.get(items[0])) : 'icon-192.png')}
-        <span class="txt"><strong>${esc(p.name)}</strong><span>${items.length} titre${items.length > 1 ? 's' : ''}</span></span></button></li>`;
+    body = `${playlists.length ? `<ul class="tiles">${playlists.map(p => {
+      const items = p.ids.map(id => lib.get(id)).filter(Boolean), covers = items.slice(0, items.length > 3 ? 4 : 1);
+      return `<li><button data-act="openlist" data-id="${p.id}"><span class="mosaic">${covers.map(t => img(cover(t))).join('') || icon('list')}</span>
+        <strong>${esc(p.name)}</strong><span class="sub">${items.length} chanson${items.length > 1 ? 's' : ''}</span></button></li>`;
     }).join('')}</ul>` : empty('Aucune playlist', 'Crée ta première playlist, puis ajoute des chansons depuis leur menu.')}
       <button class="btn" data-act="newlist">Créer une playlist</button>`;
   }
@@ -270,12 +327,13 @@ function showTrack() {
   mini.hidden = false;
   mini.innerHTML = `<button class="open" data-act="full" aria-label="Ouvrir le lecteur : ${esc(t.title)}"><span class="slot">${img(cover(t))}</span>
     <span class="txt"><strong>${esc(t.title)}</strong><span>${esc(t.artist)}</span></span></button>${toggleBtn('')}
-    <button class="icon" data-act="next" aria-label="Titre suivant">${icon('next')}</button>`;
+    <button class="icon" data-act="next" aria-label="Titre suivant">${icon('next')}</button><div class="seam"></div>`;
+  dye(t);
   if (full.open) renderFull();
   for (const li of document.querySelectorAll('[data-track]')) li.classList.toggle('playing', li.dataset.track === t.id);
   if ('mediaSession' in navigator) {
     navigator.mediaSession.metadata = new MediaMetadata({
-      title: t.title, artist: t.artist, album: t.album, artwork: [{ src: new URL(cover(t), location.href).href, sizes: '512x512' }],
+      title: t.title, artist: t.artist, album: t.album, artwork: [{ src: new URL(t.cover ? cover(t) : 'icon-512.png', location.href).href, sizes: '512x512' }],
     });
   }
 }
@@ -284,10 +342,10 @@ function renderFull() {
   const reps = { off: 'désactivée', all: 'toute la liste', one: 'ce titre' };
   full.innerHTML = `<div class="top"><button class="icon" data-act="closefull" aria-label="Fermer le lecteur">${icon('close')}</button></div>
     <div class="art">${img(cover(t))}</div>
-    <div class="pocket"><div class="in">
+    <div class="flap"><div class="in">
       <div class="title"><div><h2>${esc(t.title)}</h2><p>${esc(t.artist)}</p></div>
         ${saved ? `<button class="icon" data-act="fav" data-id="${esc(t.id)}" aria-pressed="${saved.fav}" aria-label="Favori">${icon('heart')}</button>` : ''}</div>
-      <input id="seek" type="range" min="0" max="${audio.duration || 1}" step="any" value="${audio.currentTime}" aria-label="Position dans le titre">
+      <div class="seekbar"><div class="seam"></div><input id="seek" type="range" min="0" max="${audio.duration || 1}" step="any" value="${audio.currentTime}" aria-label="Position dans le titre"></div>
       <div class="times"><span id="t0">${time(audio.currentTime)}</span><span id="t1">${time(audio.duration)}</span></div>
       <div class="ctrl">
         <button class="icon" data-act="shuffle" aria-pressed="${shuffle}" aria-label="Lecture aléatoire">${icon('shuffle')}</button>
@@ -306,12 +364,13 @@ function openSheet(html) {
 }
 function openMenu(id) {
   const t = lib.get(id), pl = section === 'lists' && openList;
-  openSheet(`<h2>${esc(t.title)}</h2><p class="sub">${esc(t.artist)}</p><ul class="menu">
-    <li><button data-act="fav" data-id="${esc(id)}">${t.fav ? 'Retirer des favoris' : 'Ajouter aux favoris'}</button></li>
-    ${playlists.filter(p => !p.ids.includes(id)).map(p => `<li><button data-act="addto" data-id="${esc(id)}" data-list="${p.id}">Ajouter à « ${esc(p.name)} »</button></li>`).join('')}
-    <li><button data-act="newlist" data-id="${esc(id)}">Ajouter à une nouvelle playlist</button></li>
-    ${pl ? `<li><button data-act="unlist" data-id="${esc(id)}">Retirer de cette playlist</button></li>` : ''}
-    <li><button class="danger" data-act="remove" data-id="${esc(id)}">Supprimer du téléphone</button></li></ul>`);
+  const item = (act, ic, text, more = '') => `<li><button data-act="${act}" data-id="${esc(id)}" ${more}>${icon(ic)}<span>${text}</span></button></li>`;
+  openSheet(`<div class="song">${img(cover(t))}<div><h2>${esc(t.title)}</h2><p class="sub">${esc(t.artist)}</p></div></div><ul class="menu">
+    ${item('fav', 'heart', t.fav ? 'Retirer des favoris' : 'Ajouter aux favoris', `aria-pressed="${t.fav}"`)}
+    ${playlists.filter(p => !p.ids.includes(id)).map(p => item('addto', 'list', `Ajouter à « ${esc(p.name)} »`, `data-list="${p.id}"`)).join('')}
+    ${item('newlist', 'plus', 'Ajouter à une nouvelle playlist')}
+    ${pl ? item('unlist', 'close', 'Retirer de cette playlist') : ''}
+    ${item('remove', 'trash', 'Supprimer du téléphone', 'class="danger"')}</ul>`);
 }
 const savePlaylist = p => write(['playlists'], s => s.put(p));
 
@@ -391,7 +450,7 @@ const actions = {
 function confirmed(button, label) {
   if (button.dataset.sure) return true;
   button.dataset.sure = 1;
-  button.textContent = label;
+  (button.querySelector('span') || button).textContent = label;
   return false;
 }
 
@@ -414,10 +473,34 @@ document.addEventListener('submit', async e => {
 });
 view.addEventListener('input', e => { if (e.target.id === 'filter') { filter = e.target.value; $('#results').innerHTML = filtered(); } });
 view.addEventListener('keydown', e => { if (e.target.id === 'filter' && e.key === 'Enter') e.target.blur(); });
-full.addEventListener('input', e => { if (e.target.id === 'seek') { seeking = true; $('#t0').textContent = time(Number(e.target.value)); } });
+full.addEventListener('input', e => { if (e.target.id === 'seek') { seeking = true; $('#t0').textContent = time(Number(e.target.value)); progress(e.target.value / e.target.max); } });
 full.addEventListener('change', e => { if (e.target.id === 'seek') { seeking = false; audio.currentTime = Number(e.target.value); } });
+
+// Gestes sur la pochette : gauche ou droite pour changer de chanson, vers le bas pour fermer
+let from = null;
+const drag = (art, x, y) => { art.style.setProperty('--dx', `${x}px`); art.style.setProperty('--dy', `${Math.max(0, y)}px`); };
+full.addEventListener('pointerdown', e => {
+  const art = e.target.closest('.art');
+  if (!art) return;
+  from = { art, x: e.clientX, y: e.clientY };
+  art.setPointerCapture(e.pointerId);
+  art.classList.add('drag');
+});
+full.addEventListener('pointermove', e => { if (from) drag(from.art, e.clientX - from.x, e.clientY - from.y); });
+for (const type of ['pointerup', 'pointercancel']) full.addEventListener(type, e => {
+  if (!from) return;
+  const { art, x, y } = from, dx = e.clientX - x, dy = e.clientY - y;
+  from = null;
+  art.classList.remove('drag');
+  drag(art, 0, 0);
+  if (type === 'pointercancel') return;
+  if (dy > 90 && dy > Math.abs(dx)) full.close();
+  else if (Math.abs(dx) > 70) skip(dx < 0 ? 1 : -1);
+});
 $('#file').onchange = async e => { const files = [...e.target.files]; e.target.value = ''; if (files.length) await importFiles(files); };
 document.addEventListener('error', e => { if (e.target.matches?.('img.cover') && !e.target.src.endsWith('icon-192.png')) e.target.src = 'icon-192.png'; }, true);
 
+document.body.classList.add('fresh'); // les pochettes sortent de la poche à l'ouverture seulement
 render();
+setTimeout(() => document.body.classList.remove('fresh'), 1200);
 navigator.serviceWorker?.register('sw.js').catch(e => console.error(e));
