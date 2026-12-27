@@ -38,7 +38,7 @@ async function transact(stores, mode, fn) {
       return await new Promise((ok, ko) => {
         const tx = db.transaction(stores, mode), r = fn(...stores.map(s => tx.objectStore(s)));
         tx.oncomplete = () => ok(r?.result);
-        tx.onabort = tx.onerror = () => ko(tx.error || r?.error);
+        tx.onabort = () => ko(tx.error || r?.error); // la vraie raison (téléphone plein…) n'est connue qu'ici
       });
     } catch (e) {
       if (again || e?.name === 'QuotaExceededError') throw e;
@@ -189,7 +189,7 @@ async function importFiles(files) {
     try {
       const tags = await readTags(f), guess = fromName(f.name);
       await store({
-        id, title: tags.title || guess.title, artist: tags.artist || (!tags.title && guess.artist) || 'Artiste inconnu',
+        id, title: tags.title || guess.title || 'Sans titre', artist: tags.artist || (!tags.title && guess.artist) || 'Artiste inconnu',
         album: tags.album || '', no: tags.no, cover: await shrink(tags.cover), added,
       }, new Blob([await f.arrayBuffer()], { type: TYPES[ext] }));
       ok++;
@@ -215,6 +215,7 @@ async function importFiles(files) {
 let base = [], queue = [], pos = -1, shuffle = false, repeat = 'off', ticket = 0, unlocked = false;
 let currentUrl = '', prepared = null; // prepared : titre suivant déjà prêt, pour enchaîner écran verrouillé
 let resumeAt = 0, lastLength = 0, fails = 0, counted = 0, lastSave = 0, seeking = false;
+let scrub = null; // doigt posé sur la barre de lecture
 let sleep = null; // minuteur : heure d'arrêt, ou 'end' pour la fin de la chanson
 const current = () => queue[pos];
 const length = () => (Number.isFinite(audio.duration) && audio.duration) || lastLength;
@@ -283,7 +284,10 @@ async function load(play = true, at = 0) {
   saveQueue();
   if (play) saveTime();
 }
-const start = () => audio.play().catch(e => { if (e.name === 'NotAllowedError') toast('Appuie sur lecture pour démarrer.'); });
+const start = () => {
+  if (typeof sleep === 'number' && Date.now() >= sleep) { sleep = null; syncFull(); } // minuteur dépassé pendant une pause
+  return audio.play().catch(e => { if (e.name === 'NotAllowedError') toast('Appuie sur lecture pour démarrer.'); });
+};
 
 // Fichier abîmé ou disparu : la musique continue avec la suivante
 function broken(play = true) {
@@ -336,7 +340,7 @@ const toggle = () => { if (!current()) return; if (audio.error || !audio.src) lo
 audio.onended = () => {
   if (silent()) return;
   if (sleep === 'end') { sleep = null; syncFull(); return; }
-  if (repeat === 'one' || (repeat === 'all' && queue.length === 1)) { audio.currentTime = 0; start(); } else skip(1, true);
+  if (repeat === 'one' || (repeat === 'all' && queue.length === 1)) { counted = 0; audio.currentTime = 0; start(); } else skip(1, true);
 };
 audio.onerror = () => { if (current() && !silent() && audio.hasAttribute('src')) broken(); };
 audio.onplaying = () => { unlocked = true; if (!silent()) fails = 0; };
@@ -533,8 +537,13 @@ const onScroll = () => document.body.classList.toggle('scrolled', scrollY > (det
 function render() {
   const p = detail && page(detail.kind, detail.id);
   if (!p) detail = null;
+  // Recherche déjà affichée : on ne touche pas au champ, sinon le clavier se ferme
+  if (!p && tab === 'search' && $('#filter')) { $('#results').innerHTML = results(); return; }
+  const held = view.contains(document.activeElement) && document.activeElement.dataset;
   view.innerHTML = p ? renderDetail(p) : { home: renderHome, search: renderSearch, library: renderLibrary }[tab]();
   document.body.dataset.page = p ? 'detail' : tab;
+  // Le bouton touché garde le focus (clavier, VoiceOver)
+  if (held?.act) view.querySelector(Object.entries(held).map(([k, v]) => `[data-${k}="${CSS.escape(v)}"]`).join(''))?.focus({ preventScroll: true });
   for (const b of document.querySelectorAll('nav [data-act=tab]')) {
     if (b.dataset.v === tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   }
@@ -544,6 +553,7 @@ function render() {
 function showTrack() {
   const t = current();
   seeking = false;
+  scrub = null;
   mini.hidden = false;
   mini.innerHTML = `<button class="open" data-act="full" aria-label="Ouvrir le lecteur : ${esc(t.title)}">${img(cover(t))}
     <span class="txt"><strong class="cut">${esc(t.title)}</strong><span class="sub cut">${esc(t.artist)}</span></span></button>${toggleBtn('')}
@@ -593,7 +603,7 @@ function syncFull() {
 // La pochette glisse du petit lecteur au grand, et retour
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 if (document.startViewTransition) document.documentElement.classList.add('vt');
-const morph = change => { if (document.startViewTransition && !calm.matches) document.startViewTransition(change); else change(); };
+const morph = change => { if (document.startViewTransition && !calm.matches) document.startViewTransition(change).ready.catch(() => {}); else change(); };
 const openFull = () => { if (full.open || !current()) return; renderFull(); full.showModal(); };
 const closeFull = () => { full.close(); full.style.removeProperty('--dy'); };
 
@@ -613,7 +623,7 @@ function openMenu(id) {
     ${item('fav', 'heart', t.fav ? 'Retirer des favoris' : 'Ajouter aux favoris', `aria-pressed="${t.fav}"`)}
     ${t === current() ? '' : item('playnext', 'next', 'Lire juste après')}
     ${item('pick', 'list', 'Ajouter à une playlist')}
-    ${detail?.kind === 'list' ? item('unlist', 'minus', 'Retirer de cette playlist') : ''}
+    ${detail?.kind === 'list' && playlists.find(p => p.id === detail.id)?.ids.includes(id) ? item('unlist', 'minus', 'Retirer de cette playlist') : ''}
     ${go('album', t.album, 'disc', 'Voir l’album')}
     ${go('artist', t.artist, 'user', 'Voir l’artiste')}
     ${item('info', 'edit', 'Modifier les infos')}
@@ -679,8 +689,8 @@ const actions = {
   fav: async d => {
     const t = lib.get(d.id);
     t.fav = !t.fav;
-    await saveTrack(t);
     syncFull();
+    await saveTrack(t);
     if (sheet.open) sheet.close();
     if (detail || tab !== 'home') render();
   },
@@ -800,9 +810,39 @@ view.addEventListener('input', e => { if (e.target.id === 'filter') { filter = e
 view.addEventListener('keydown', e => { if (e.target.id === 'filter' && e.key === 'Enter') e.target.blur(); });
 full.addEventListener('input', e => { if (e.target.id === 'seek') { seeking = true; $('#t0').textContent = time(Number(e.target.value)); progress(e.target.value / e.target.max); } });
 full.addEventListener('change', e => {
-  if (e.target.id !== 'seek') return;
+  if (e.target.id === 'seek') seekTo(Number(e.target.value));
+});
+function seekTo(at) {
   seeking = false;
-  if (audio.readyState) audio.currentTime = Number(e.target.value); else resumeAt = Number(e.target.value);
+  if (audio.readyState) audio.currentTime = at; else resumeAt = at;
+  showTime();
+}
+
+// Barre de lecture : on peut toucher n'importe où, alors qu'iOS oblige à viser le petit rond
+const scrubTo = e => {
+  const { left, width } = scrub.box.getBoundingClientRect();
+  scrub.at = Math.min(1, Math.max(0, (e.clientX - left) / width)) * length();
+  $('#t0').textContent = time(scrub.at);
+  progress(scrub.at / length());
+};
+full.addEventListener('pointerdown', e => {
+  const box = e.target.closest('.seekbar');
+  if (!box || scrub || !length()) return;
+  scrub = { box, id: e.pointerId, at: 0 };
+  seeking = true;
+  box.setPointerCapture(e.pointerId);
+  box.classList.add('on');
+  scrubTo(e);
+});
+full.addEventListener('pointermove', e => { if (e.pointerId === scrub?.id) scrubTo(e); });
+for (const type of ['pointerup', 'pointercancel']) full.addEventListener(type, e => {
+  if (e.pointerId !== scrub?.id) return;
+  const { box, at } = scrub;
+  scrub = null;
+  box.classList.remove('on');
+  if (type === 'pointerup') return seekTo(at);
+  seeking = false;
+  showTime();
 });
 
 // Retour du téléphone : ferme d'abord la fenêtre ouverte, puis revient à la page d'avant

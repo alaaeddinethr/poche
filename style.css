@@ -14,6 +14,10 @@
   --p: 0%;
   --safe-b: env(safe-area-inset-bottom, 0px);
   --safe-t: env(safe-area-inset-top, 0px);
+  --safe-l: env(safe-area-inset-left, 0px); /* encoche, téléphone à l'horizontale */
+  --safe-r: env(safe-area-inset-right, 0px);
+  --in-l: calc(1rem + var(--safe-l));
+  --in-r: calc(1rem + var(--safe-r));
   color: #fff;
   background: var(--bg);
   font: 400 1rem/1.35 system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
@@ -26,13 +30,14 @@ button, input { font: inherit; color: inherit; }
 button { border: 0; background: none; padding: 0; cursor: pointer; text-align: inherit; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
 :focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 main:focus, dialog:focus { outline: none; }
+img { -webkit-touch-callout: none; }
 svg { width: 1.5rem; height: 1.5rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; display: block; }
 h1 { font-size: 1.625rem; font-weight: 800; letter-spacing: -.02em; line-height: 1.15; overflow-wrap: anywhere; }
 h2 { font-size: 1.375rem; font-weight: 750; letter-spacing: -.015em; line-height: 1.2; overflow-wrap: anywhere; }
 .sub { color: var(--soft); font-size: .875rem; }
 .cut { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-main { max-width: 60rem; margin: auto; padding: calc(var(--safe-t) + 1rem) 1rem calc(var(--safe-b) + 10.5rem); overflow-x: clip; }
+main { max-width: 60rem; margin: auto; padding: calc(var(--safe-t) + 1rem) var(--in-r) calc(var(--safe-b) + 10.5rem) var(--in-l); overflow-x: clip; }
 /* L'accueil prend la couleur de la chanson en cours */
 main { position: relative; isolation: isolate; }
 [data-page=home] main::before { content: ""; position: absolute; inset: 0 calc(50% - 50vw) auto; height: 20rem; z-index: -1; background: linear-gradient(var(--tint), transparent); opacity: .7; }
@@ -100,11 +105,11 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: var(--safe
 [data-act=fav][aria-pressed=true] svg { fill: currentColor; color: var(--green); }
 
 /* Album, playlist, artiste */
-.topbar { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; height: calc(var(--safe-t) + 3.25rem); margin: calc(-1rem - var(--safe-t)) -1rem 0; padding: var(--safe-t) 1rem 0; }
+.topbar { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; height: calc(var(--safe-t) + 3.25rem); margin: calc(-1rem - var(--safe-t)) calc(-1 * var(--in-r)) 0 calc(-1 * var(--in-l)); padding: var(--safe-t) var(--in-r) 0 var(--in-l); }
 .topbar strong { font-weight: 700; opacity: 0; }
 .scrolled .topbar { background: color-mix(in srgb, var(--head) 65%, var(--bg)); }
 .scrolled .topbar strong { opacity: 1; }
-.hero { margin: calc(-3.25rem - var(--safe-t)) -1rem 0; padding: calc(var(--safe-t) + 1.75rem) 1rem .25rem; background: linear-gradient(var(--head), var(--bg)); }
+.hero { margin: calc(-3.25rem - var(--safe-t)) calc(-1 * var(--in-r)) 0 calc(-1 * var(--in-l)); padding: calc(var(--safe-t) + 1.75rem) var(--in-r) .25rem var(--in-l); background: linear-gradient(var(--head), var(--bg)); }
 .hero > .cover, .hero > .tile-art, .hero > .round { width: min(58vw, 15rem); margin: 0 auto 1.25rem; box-shadow: 0 .5rem 2.5rem rgb(0 0 0 / .5); }
 .hero > .round { border-radius: 50%; }
 .hero .bar { display: flex; align-items: center; gap: .25rem; margin: .5rem 0; }
@@ -126,7 +131,7 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: var(--safe
 .empty ol ::marker { font-weight: 700; color: #fff; }
 
 /* Bas de l'écran */
-#dock { position: fixed; inset: auto 0 0; z-index: 2; padding: 1.25rem 0 var(--safe-b); background: linear-gradient(transparent, rgb(18 18 18 / .92) 35%, #121212 75%); pointer-events: none; }
+#dock { position: fixed; inset: auto 0 0; z-index: 2; padding: 1.25rem var(--safe-r) var(--safe-b) var(--safe-l); background: linear-gradient(transparent, rgb(18 18 18 / .92) 35%, #121212 75%); pointer-events: none; }
 #dock > * { pointer-events: auto; }
 #mini { position: relative; display: flex; align-items: center; max-width: 59rem; margin: 0 .5rem; padding: .45rem .35rem .45rem .5rem; border-radius: .6rem; background: var(--tint); overflow: hidden; box-shadow: 0 .4rem 1.2rem rgb(0 0 0 / .45); }
 #mini .open { flex: 1; min-width: 0; display: flex; align-items: center; gap: .65rem; }
@@ -144,7 +149,7 @@ nav [aria-current=page] .solid { fill: currentColor; }
 
 dialog { border: 0; padding: 0; color: inherit; max-width: none; max-height: none; }
 dialog::backdrop { background: rgb(0 0 0 / .65); }
-#sheet { position: fixed; inset: auto 0 0; width: min(100%, 40rem); max-height: calc(100dvh - var(--safe-t) - 1.5rem); margin: 0 auto; padding: .5rem 1rem calc(var(--safe-b) + 1.25rem); overflow-y: auto; overscroll-behavior: contain; border-radius: 1rem 1rem 0 0; background: #282828; }
+#sheet { position: fixed; inset: auto 0 0; width: min(100%, 40rem); max-height: calc(100dvh - var(--safe-t) - 1.5rem); margin: 0 auto; padding: .5rem var(--in-r) calc(var(--safe-b) + 1.25rem) var(--in-l); overflow-y: auto; overscroll-behavior: contain; border-radius: 1rem 1rem 0 0; background: #282828; }
 #sheet h2 + .rows { margin-top: .75rem; }
 #sheet .top { display: flex; justify-content: flex-end; }
 .song { display: flex; align-items: center; gap: .8rem; padding-bottom: 1rem; border-bottom: 1px solid #3e3e3e; }
@@ -159,7 +164,7 @@ dialog::backdrop { background: rgb(0 0 0 / .65); }
 .field { display: block; width: 100%; height: 3.25rem; margin-top: .4rem; color: #fff; padding: 0 1rem; font-size: 1.125rem; border: 0; border-radius: .4rem; background: #3e3e3e; }
 
 /* Lecteur */
-#full { position: fixed; inset: 0; width: 100%; height: 100dvh; background: var(--tint); overflow: hidden; transform: translateY(var(--dy, 0px)); }
+#full { position: fixed; inset: 0; width: 100%; padding: 0 var(--safe-r) 0 var(--safe-l); height: 100dvh; background: var(--tint); overflow: hidden; transform: translateY(var(--dy, 0px)); }
 /* La pochette, floutée, devient la lumière de la pièce. Petite puis agrandie : le flou ne coûte presque rien. */
 .glow { position: absolute; inset: 0; z-index: -1; overflow: hidden; }
 .glow img { position: absolute; top: 50%; left: 50%; width: 30vmax; height: 30vmax; object-fit: cover; transform: translate(-50%, -50%) scale(5); filter: blur(12px) saturate(1.35) brightness(.42); }
@@ -176,16 +181,20 @@ dialog::backdrop { background: rgb(0 0 0 / .65); }
 #full .title h2 { font-size: 1.5rem; padding-bottom: .1rem; }
 #full .title p { color: rgb(255 255 255 / .75); }
 #full [aria-pressed=true] { color: var(--green); }
-.seekbar { position: relative; height: 2.5rem; margin-top: .6rem; }
+.seekbar { position: relative; height: 2.75rem; margin-top: .5rem; touch-action: none; cursor: pointer; }
+.seekbar::after { content: ""; position: absolute; left: var(--p); top: 50%; width: .8rem; height: .8rem; margin: -.4rem; border-radius: 50%; background: #fff; pointer-events: none; }
+.seekbar.on::after { scale: 1.6; }
 .seekbar .seam { position: absolute; inset: 50% 0 auto; margin-top: -2px; }
-#seek { -webkit-appearance: none; appearance: none; position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; background: none; touch-action: none; }
+#seek { -webkit-appearance: none; appearance: none; position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; background: none; pointer-events: none; }
 #seek::-webkit-slider-runnable-track { background: none; }
-#seek::-webkit-slider-thumb { -webkit-appearance: none; width: .8rem; height: .8rem; border-radius: 50%; background: #fff; }
+#seek::-webkit-slider-thumb { -webkit-appearance: none; width: 1px; height: 1px; }
 .times { display: flex; justify-content: space-between; margin-top: -.5rem; color: rgb(255 255 255 / .75); font-size: .75rem; font-variant-numeric: tabular-nums; }
 .ctrl { display: flex; align-items: center; justify-content: space-between; margin: .75rem -.6rem 0; }
 .ctrl .icon { width: 3rem; height: 3rem; position: relative; }
 .ctrl .big { width: 4.25rem; height: 4.25rem; background: #fff; color: #000 !important; }
 .ctrl .big svg, .ctrl .skip svg { width: 2.1rem; height: 2.1rem; }
+.ctrl [aria-pressed=true]::after, .extra [aria-pressed=true]::after { content: ""; position: absolute; bottom: .25rem; width: 4px; height: 4px; border-radius: 50%; background: currentColor; } /* activé : pas seulement une couleur */
+.extra .icon { position: relative; }
 .extra { display: flex; justify-content: space-between; margin: .5rem -.6rem 0; }
 .extra svg { width: 1.35rem; height: 1.35rem; }
 .ctrl sup { position: absolute; top: .3rem; right: .35rem; font-size: .7rem; font-weight: 800; }
@@ -210,6 +219,7 @@ body:has(#full[open]) #toast { inset: calc(var(--safe-t) + 3.75rem) 1rem auto; }
   :root { transition: --tint .6s, --head .6s; }
   #full { transition: transform .3s var(--ease); }
   #full .art .cover { transition: translate .3s var(--ease), scale .45s var(--ease); }
+  .seekbar::after { transition: scale .15s; }
   #full.drag, #full.drag .art .cover { transition: none; }
   #sheet[open], :root:not(.vt) #full[open] { animation: up .3s var(--ease); }
   .topbar, .topbar strong { transition: background-color .2s, opacity .2s; }
