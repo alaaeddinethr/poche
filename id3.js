@@ -1,8 +1,10 @@
-// Lit titre, artiste, album et pochette dans un MP3 (ID3v2) ou un M4A (achats iTunes).
+// Lit titre, artiste, album, numéro de piste et pochette dans un MP3 (ID3v2), un M4A (achats iTunes) ou un FLAC.
 
 const ENC = ['windows-1252', 'utf-16', 'utf-16be', 'utf-8'];
 const clean = s => s.replace(/\0[\s\S]*$/, '').trim();
 const latin = b => new TextDecoder('windows-1252').decode(b);
+// Disque 2, piste 3 : 2003. Sert à remettre un album dans l'ordre.
+const rank = (track, disc) => (parseInt(track, 10) ? (parseInt(disc, 10) || 1) * 1000 + parseInt(track, 10) : undefined);
 const u32 = (b, i) => ((b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]) >>> 0;
 const synchsafe = (b, i) => (b[i] << 21) | (b[i + 1] << 14) | (b[i + 2] << 7) | b[i + 3];
 const bytes = async (file, from, to) => new Uint8Array(await file.slice(from, to).arrayBuffer());
@@ -43,6 +45,7 @@ async function readId3(file, head) {
   let i = 0;
   if (flags & 0x40) i = version === 4 ? synchsafe(b, 0) : u32(b, 0) + 4;
   const v22 = version === 2, header = v22 ? 6 : 10, out = {};
+  let track, disc;
   while (i + header < b.length && b[i]) {
     const id = latin(b.subarray(i, i + (v22 ? 3 : 4)));
     let size = v22 ? (b[i + 3] << 16) | (b[i + 4] << 8) | b[i + 5] : u32(b, i + 4);
@@ -53,14 +56,18 @@ async function readId3(file, head) {
       if (b[i + 9] & 1) data = data.subarray(4);
       if (b[i + 9] & 2) data = unsync(data);
     }
-    const text = () => clean(new TextDecoder(ENC[data[0]] || 'utf-8').decode(data.subarray(1)));
+    const enc = data[0] === 1 && data[1] === 0xfe && data[2] === 0xff ? 'utf-16be' : ENC[data[0]] || 'utf-8';
+    const text = () => clean(new TextDecoder(enc).decode(data.subarray(1)));
     if (id === 'TIT2' || id === 'TT2') out.title = text();
     else if (id === 'TPE1' || id === 'TP1') out.artist = text();
     else if (id === 'TALB' || id === 'TAL') out.album = text();
+    else if (id === 'TRCK' || id === 'TRK') track = text();
+    else if (id === 'TPOS' || id === 'TPA') disc = text();
     else if ((id === 'APIC' || id === 'PIC') && !out.cover) out.cover = picture(data, v22);
     i += header + size;
   }
-  return out;
+  const no = rank(track, disc);
+  return no ? { ...out, no } : out;
 }
 
 function* atoms(b, from = 0) {
@@ -86,14 +93,19 @@ async function readM4a(file) {
     if (latin(h.subarray(4, 8)) === 'moov') {
       const moov = await bytes(file, pos + 8, pos + size);
       const ilst = child(child(child(moov, 'udta'), 'meta').subarray(4), 'ilst');
+      let track, disc;
       for (const [name, d] of atoms(ilst)) {
         const data = child(d, 'data'), value = data.subarray(8);
         const text = () => new TextDecoder().decode(value).trim();
         if (name === '©nam') out.title = text();
         else if (name === '©ART') out.artist = text();
         else if (name === '©alb') out.album = text();
+        else if (name === 'trkn') track = value[3];
+        else if (name === 'disk') disc = value[3];
         else if (name === 'covr') out.cover = new Blob([value], { type: data[3] === 14 ? 'image/png' : 'image/jpeg' });
       }
+      const no = rank(track, disc);
+      if (no) out.no = no;
       break;
     }
     pos += size;
@@ -101,10 +113,46 @@ async function readM4a(file) {
   return out;
 }
 
+async function readFlac(file) {
+  const out = {}, info = {};
+  for (let pos = 4, last = false; !last && pos + 4 <= file.size;) {
+    const h = await bytes(file, pos, pos + 4), type = h[0] & 127, size = (h[1] << 16) | (h[2] << 8) | h[3];
+    last = h[0] > 127;
+    if (type === 4) {
+      const b = await bytes(file, pos + 4, pos + 4 + size), v = new DataView(b.buffer);
+      let i = 4 + v.getUint32(0, true);
+      for (let n = v.getUint32(i, true), k = i + 4; n > 0 && k + 4 <= b.length; n--) {
+        const len = v.getUint32(k, true), [, key, value] = new TextDecoder().decode(b.subarray(k + 4, k + 4 + len)).match(/^([^=]+)=([\s\S]*)$/) || [];
+        if (key) info[key.toLowerCase()] ??= value.trim();
+        k += 4 + len;
+      }
+    } else if (type === 6 && !out.cover) {
+      const b = await bytes(file, pos + 4, pos + 4 + size);
+      const mime = u32(b, 4), at = 8 + mime + 4 + u32(b, 8 + mime) + 16;
+      out.cover = new Blob([b.subarray(at + 4, at + 4 + u32(b, at))], { type: latin(b.subarray(8, 8 + mime)) || 'image/jpeg' });
+    }
+    pos += 4 + size;
+  }
+  for (const k of ['title', 'artist', 'album']) if (info[k]) out[k] = info[k];
+  const no = rank(info.tracknumber, info.discnumber);
+  if (no) out.no = no;
+  return out;
+}
+
+// Fichier sans infos : « 03 - Artiste - Titre.mp3 » en dit déjà beaucoup
+export function fromName(name) {
+  let s = name.replace(/\.[^.]+$/, '');
+  if (!s.includes(' ')) s = s.replaceAll('_', ' ');
+  s = s.replace(/^\d{1,3}\s*[-.]\s+/, '').trim() || s;
+  const cut = s.indexOf(' - ');
+  return cut > 0 && s.slice(cut + 3).trim() ? { artist: s.slice(0, cut).trim(), title: s.slice(cut + 3).trim() } : { title: s };
+}
+
 export async function readTags(file) {
   try {
     const head = await bytes(file, 0, 12);
     if (latin(head.subarray(0, 3)) === 'ID3') return await readId3(file, head);
+    if (latin(head.subarray(0, 4)) === 'fLaC') return await readFlac(file);
     if (latin(head.subarray(4, 8)) === 'ftyp') return await readM4a(file);
   } catch (e) {
     console.warn('Infos illisibles dans', file.name, e);
