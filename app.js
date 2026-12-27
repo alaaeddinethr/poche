@@ -520,7 +520,7 @@ function renderDetail(p) {
   const first = p.items.find(t => t.cover) || p.items[0];
   const none = p.kind === 'fav' ? empty('Aucun favori', 'Touche le cœur pendant la lecture d’une chanson pour la retrouver ici.')
     : p.kind === 'all' ? empty('Aucune chanson', 'Importe des chansons pour les écouter ici.', `<button class="btn green" data-act="import">${icon('plus')}Importer des chansons</button>`)
-      : empty('Playlist vide', 'Ouvre le menu d’une chanson pour l’ajouter ici.');
+      : empty('Playlist vide', 'Choisis les chansons que tu veux y mettre.', `<button class="btn green" data-act="many">${icon('plus')}Ajouter des chansons</button>`);
   const fixed = { all: '#0f6a3b', fav: '#4a35b0' }[p.kind];
   const paint = c => document.documentElement.style.setProperty('--head', c);
   paint(fixed || colours.get(first?.id) || '#3a3a3a');
@@ -528,7 +528,7 @@ function renderDetail(p) {
   return `<div class="topbar"><button class="icon start" data-act="back" aria-label="Retour">${icon('back')}</button><strong class="cut" aria-hidden="true">${esc(p.name)}</strong></div>
     <div class="hero">${p.art}
       <h1>${esc(p.name)}</h1><p class="sub">${esc(p.sub)} • ${count(p.items.length)}</p>
-      <div class="bar">${p.kind === 'list' ? `<button class="icon start" data-act="renamelist" aria-label="Renommer la playlist">${icon('edit')}</button><button class="icon" data-act="droplist" aria-label="Supprimer la playlist">${icon('trash')}</button>` : ''}
+      <div class="bar">${p.kind === 'list' ? `<button class="icon start" data-act="many" aria-label="Ajouter des chansons">${icon('plus')}</button><button class="icon" data-act="renamelist" aria-label="Renommer la playlist">${icon('edit')}</button><button class="icon" data-act="droplist" aria-label="Supprimer la playlist">${icon('trash')}</button>` : ''}
         ${shown.length ? `<button class="icon ${p.kind === 'list' ? '' : 'start'}" data-act="shuffleall" aria-label="Lecture aléatoire">${icon('shuffle')}</button><button class="play" data-act="playall" aria-label="Tout lire">${icon('play')}</button>` : ''}</div></div>
     ${p.kind === 'all' && shown.length > 1 ? chipRow('sort', 'Trier', Object.entries(SORTS).map(([v, [n]]) => [v, n]), sort) : ''}
     ${shown.length ? rows() : none}`;
@@ -636,6 +636,26 @@ function openQueue() {
     <button class="icon end" data-act="unqueue" data-id="${esc(t.id)}" aria-label="Retirer ${esc(t.title)} de la file">${icon('minus')}</button></li>`).join('')}</ul>${more > 0 ? `<p class="sub">et ${count(more)} ensuite</p>` : ''}`
     : `<p class="sub">${repeat === 'all' ? 'La liste reprendra au début.' : 'C’est la dernière chanson. Dans le menu d’un titre, touche « Lire juste après » pour l’ajouter ici.'}</p>`}`);
 }
+// Cocher plusieurs chansons pour les ajouter d'un coup à la playlist ouverte
+function openMany() {
+  const p = playlists.find(x => x.id === detail.id), free = tracks().filter(t => !p.ids.includes(t.id));
+  if (!free.length) return toast(lib.size ? 'Toutes tes chansons sont déjà dans cette playlist.' : 'Importe d’abord des chansons.');
+  openSheet(`<h2>Ajouter des chansons</h2><div class="search">${icon('search')}<input type="search" id="manyfilter" placeholder="Titre, artiste, album" aria-label="Filtrer les chansons" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+    <form class="many" data-form="many" data-id="${esc(p.id)}"><button type="button" class="btn small" data-act="checkall">Tout cocher</button>
+    <ul class="rows">${free.map(t => `<li data-find="${esc(plain(`${t.title} ${t.artist} ${t.album}`))}"><label class="main">${img(cover(t))}<span class="txt"><strong class="cut">${esc(t.title)}</strong><span class="sub cut">${esc(t.artist)}</span></span><input type="checkbox" value="${esc(t.id)}"></label></li>`).join('')}</ul>
+    <p class="sub none" hidden>Aucune chanson trouvée.</p>
+    <div class="foot"><button class="btn green"></button></div></form>`);
+  syncMany();
+}
+const manyBoxes = () => [...sheet.querySelectorAll('.many li:not([hidden]) input')];
+function syncMany() {
+  const n = sheet.querySelectorAll('.many :checked').length, seen = manyBoxes(), go = sheet.querySelector('.foot .btn'), all = sheet.querySelector('[data-act=checkall]');
+  go.disabled = !n;
+  go.textContent = n ? `Ajouter ${count(n)}` : 'Coche des chansons';
+  all.hidden = !seen.length;
+  all.textContent = seen.length && seen.every(b => b.checked) ? 'Tout décocher' : 'Tout cocher';
+  sheet.querySelector('.none').hidden = seen.length > 0;
+}
 const savePlaylist = p => write(['playlists'], s => s.put(p));
 
 /* ---------- Actions ---------- */
@@ -719,6 +739,8 @@ const actions = {
     openSheet(`<h2>Nouvelle playlist</h2><form data-form="list" data-id="${esc(d.id || '')}">${field('name', 'Nom', '', 'required')}<div class="btns"><button class="btn green">Créer la playlist</button></div></form>`);
     sheet.querySelector('.field').focus();
   },
+  many: openMany,
+  checkall: () => { const seen = manyBoxes(), on = !seen.every(b => b.checked); for (const b of seen) b.checked = on; syncMany(); },
   renamelist: () => {
     openSheet(`<h2>Renommer la playlist</h2><form data-form="rename" data-id="${esc(detail.id)}">${field('name', 'Nom', page('list', detail.id).name, 'required')}<div class="btns"><button class="btn green">Enregistrer</button></div></form>`);
     sheet.querySelector('.field').focus();
@@ -774,6 +796,12 @@ const forms = {
     playlists.push(p);
     toast(`Playlist « ${p.name} » créée.`);
   },
+  many: async (v, id, form) => {
+    const p = playlists.find(x => x.id === id), ids = [...form.querySelectorAll(':checked')].map(b => b.value).filter(x => lib.has(x) && !p.ids.includes(x));
+    await savePlaylist({ ...p, ids: [...p.ids, ...ids] });
+    p.ids.push(...ids);
+    toast(`${count(ids.length)} dans « ${p.name} ».`);
+  },
   rename: async (v, id) => {
     const p = playlists.find(x => x.id === id);
     p.name = v.name;
@@ -800,13 +828,21 @@ document.addEventListener('submit', async e => {
   const f = e.target, values = Object.fromEntries([...new FormData(f)].map(([k, v]) => [k, v.trim()]));
   if ([...f.elements].some(x => x.required && !values[x.name])) return;
   try {
-    await forms[f.dataset.form](values, f.dataset.id);
+    await forms[f.dataset.form](values, f.dataset.id, f);
     sheet.close();
     render();
   } catch (err) { console.error(err); toast('Enregistrement impossible. Réessaie.'); }
 });
 window.addEventListener('scroll', onScroll, { passive: true });
 view.addEventListener('input', e => { if (e.target.id === 'filter') { filter = e.target.value; $('#results').innerHTML = results(); } });
+sheet.addEventListener('input', e => {
+  if (e.target.id === 'manyfilter') {
+    const words = plain(e.target.value).split(/\s+/).filter(Boolean);
+    for (const li of sheet.querySelectorAll('.many li')) li.hidden = !words.every(w => li.dataset.find.includes(w));
+  }
+  if (sheet.querySelector('.many')) syncMany();
+});
+sheet.addEventListener('keydown', e => { if (e.target.id === 'manyfilter' && e.key === 'Enter') e.target.blur(); });
 view.addEventListener('keydown', e => { if (e.target.id === 'filter' && e.key === 'Enter') e.target.blur(); });
 full.addEventListener('input', e => { if (e.target.id === 'seek') { seeking = true; $('#t0').textContent = time(Number(e.target.value)); progress(e.target.value / e.target.max); } });
 full.addEventListener('change', e => {
