@@ -215,6 +215,7 @@ async function importFiles(files) {
 let base = [], queue = [], pos = -1, shuffle = false, repeat = 'off', ticket = 0, unlocked = false;
 let currentUrl = '', prepared = null; // prepared : titre suivant déjà prêt, pour enchaîner écran verrouillé
 let resumeAt = 0, lastLength = 0, fails = 0, counted = 0, lastSave = 0, seeking = false;
+let lastAt = 0; // dernière position connue, pour repérer la fin d'une chanson
 let scrub = null; // doigt posé sur la barre de lecture
 let sleep = null; // minuteur : heure d'arrêt, ou 'end' pour la fin de la chanson
 const current = () => queue[pos];
@@ -272,7 +273,10 @@ async function load(play = true, at = 0) {
   currentUrl = src;
   resumeAt = at;
   if (!at) { lastLength = 0; progress(0); }
+  lastAt = 0;
+  if (play && !silent()) audio.pause(); // une pause garde le son de l'appli ouvert, une vraie fin le ferme
   audio.src = src;
+  syncLoop();
   if (old) URL.revokeObjectURL(old);
   if (play) {
     start();
@@ -284,6 +288,17 @@ async function load(play = true, at = 0) {
   saveQueue();
   if (play) saveTime();
 }
+// Écran verrouillé, iOS ferme le son de l'appli dès qu'une chanson se termine, et la suivante reste muette.
+// La chanson est donc lue en boucle : quand elle repart à zéro, on enchaîne sans qu'elle se soit jamais terminée.
+const syncLoop = () => { audio.loop = sleep !== 'end' && (repeat === 'one' || nextPos() >= 0); };
+const goTo = at => { lastAt = at; audio.currentTime = at; }; // déplacement voulu, à ne pas prendre pour une fin
+function looped() {
+  if (silent() || !current()) return;
+  const from = lastAt, at = lastAt = audio.currentTime;
+  if (!audio.loop || at > 1.5 || from - at < Math.min(2, (audio.duration || 4) / 2)) return;
+  if (repeat === 'one' || queue[nextPos()] === current()) counted = 0; else skip(1, true);
+}
+audio.onseeking = looped;
 const start = () => {
   if (typeof sleep === 'number' && Date.now() >= sleep) { sleep = null; syncFull(); } // minuteur dépassé pendant une pause
   return audio.play().catch(e => { if (e.name === 'NotAllowedError') toast('Appuie sur lecture pour démarrer.'); });
@@ -303,7 +318,7 @@ function broken(play = true) {
 function skip(dir, auto = false, play = true) {
   if (!current()) return;
   if (dir < 0) {
-    if (audio.currentTime > 3 || pos === 0) { resumeAt = 0; audio.currentTime = 0; return; }
+    if (audio.currentTime > 3 || pos === 0) { resumeAt = 0; goTo(0); return; }
     pos--;
   } else {
     let n = nextPos();
@@ -340,10 +355,10 @@ const toggle = () => { if (!current()) return; if (audio.error || !audio.src) lo
 audio.onended = () => {
   if (silent()) return;
   if (sleep === 'end') { sleep = null; syncFull(); return; }
-  if (repeat === 'one' || (repeat === 'all' && queue.length === 1)) { counted = 0; audio.currentTime = 0; start(); } else skip(1, true);
+  if (repeat === 'one' || (repeat === 'all' && queue.length === 1)) { counted = 0; goTo(0); start(); } else skip(1, true);
 };
 audio.onerror = () => { if (current() && !silent() && audio.hasAttribute('src')) broken(); };
-audio.onplaying = () => { unlocked = true; if (!silent()) fails = 0; };
+audio.onplaying = () => { unlocked = true; if (!silent()) { fails = 0; lockScreen(); } };
 audio.onplay = audio.onpause = () => {
   const playing = !audio.paused;
   document.body.classList.toggle('is-playing', playing);
@@ -356,7 +371,7 @@ audio.onplay = audio.onpause = () => {
 };
 audio.onloadedmetadata = () => {
   if (silent() || !resumeAt) return;
-  audio.currentTime = resumeAt;
+  goTo(resumeAt);
   resumeAt = 0;
 };
 const progress = x => document.documentElement.style.setProperty('--p', `${(x * 100).toFixed(2)}%`);
@@ -372,10 +387,13 @@ function showTime() {
   $('#t1').textContent = time(d);
 }
 audio.ontimeupdate = audio.ondurationchange = () => {
+  looped();
   if (silent() || !current()) return;
+  syncLoop();
   showTime();
   const d = audio.duration, at = audio.currentTime;
   if (!Number.isFinite(d) || !d) return;
+  if (d - at < 20) prepareNext(); // au cas où la suivante n'est pas encore prête
   if (Math.abs(at - lastSave) > 5) { lastSave = at; saveTime(); }
   if (counted !== ticket && at > Math.min(30, d / 2)) { // écoutée pour de bon
     counted = ticket;
@@ -389,14 +407,20 @@ audio.ontimeupdate = audio.ondurationchange = () => {
   }
   try { navigator.mediaSession?.setPositionState({ duration: d, position: Math.min(at, d) }); } catch { /* durée pas encore connue */ }
 };
-if ('mediaSession' in navigator) {
+// Rebranché à chaque lecture : iOS oublie les boutons déclarés avant que le son démarre
+function lockScreen() {
+  if (!('mediaSession' in navigator)) return;
   const on = (a, f) => { try { navigator.mediaSession.setActionHandler(a, f); } catch { /* bouton inconnu de ce téléphone */ } };
   on('play', () => { if (current()) start(); });
   on('pause', () => audio.pause());
   on('nexttrack', () => skip(1));
   on('previoustrack', () => skip(-1));
-  on('seekto', e => { audio.currentTime = e.seekTime; });
+  on('seekto', e => goTo(e.seekTime));
+  on('seekbackward', null);
+  on('seekforward', null);
 }
+lockScreen();
+try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch { /* ancien iPhone */ }
 
 /* ---------- Écrans ---------- */
 
@@ -850,7 +874,7 @@ full.addEventListener('change', e => {
 });
 function seekTo(at) {
   seeking = false;
-  if (audio.readyState) audio.currentTime = at; else resumeAt = at;
+  if (audio.readyState) goTo(at); else resumeAt = at;
   showTime();
 }
 
