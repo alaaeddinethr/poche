@@ -646,6 +646,7 @@ async function showLyrics(state = '') {
       wait: ['Recherche des paroles…', ''],
       none: ['Paroles introuvables', 'Vérifie le titre et l’artiste dans « Modifier les infos », ou colle les paroles toi-même.'],
       off: ['Recherche impossible', 'Vérifie ta connexion internet, puis réessaie.'],
+      busy: ['LRCLIB ne répond pas', 'Trop de recherches ou site en panne. Attends une minute, puis réessaie.'],
     }[state];
     box.innerHTML = `<div class="nolyrics" role="status"><h3>${say[0]}</h3><p>${say[1]}</p>${state === 'wait' ? '' : `<button class="btn" data-act="findlyrics" ${id}>${icon('search')}${state ? 'Réessayer' : 'Chercher les paroles'}</button>${paste('Coller les paroles')}`}</div>`;
     return;
@@ -699,7 +700,7 @@ function syncFull() {
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 if (document.startViewTransition) document.documentElement.classList.add('vt');
 const morph = change => { if (document.startViewTransition && !calm.matches) document.startViewTransition(change).ready.catch(() => {}); else change(); };
-const openFull = () => { if (full.open || !current()) return; renderFull(); full.showModal(); keepLit(); };
+const openFull = () => { if (full.open || !current()) return; renderFull(); full.showModal(); followLyrics(); keepLit(); };
 const closeFull = () => { full.close(); full.style.removeProperty('--dy'); };
 
 const closeBtn = `<div class="top"><button class="icon" data-act="closesheet" aria-label="Fermer">${icon('close')}</button></div>`;
@@ -781,8 +782,11 @@ const actions = {
     const t = lib.get(d.id), known = t.artist !== 'Artiste inconnu';
     showLyrics('wait');
     let text = '', state = 'none';
-    try { text = await findLyrics({ title: t.title, artist: known ? t.artist : '', length: length() }); } catch (e) { console.warn(e); state = 'off'; }
-    if (text) { t.lyrics = text; await saveTrack(t); }
+    try { text = await findLyrics({ title: t.title, artist: known ? t.artist : '', length: length() }); } catch (e) { console.warn(e); state = e.busy ? 'busy' : 'off'; }
+    if (text) {
+      t.lyrics = text;
+      try { await saveTrack(t); } catch (e) { console.warn(e); toast('Paroles affichées mais pas enregistrées : plus assez de place sur le téléphone.'); }
+    }
     if (t === current() && reading) return showLyrics(state);
   },
   writelyrics: d => {
