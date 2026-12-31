@@ -1,4 +1,5 @@
 import { readTags, fromName } from './id3.js';
+import { parseLyrics, lineAt, findLyrics } from './lyrics.js';
 
 const $ = s => document.querySelector(s);
 const view = $('#view'), mini = $('#mini'), sheet = $('#sheet'), full = $('#full'), audio = $('#audio');
@@ -190,7 +191,7 @@ async function importFiles(files) {
       const tags = await readTags(f), guess = fromName(f.name);
       await store({
         id, title: tags.title || guess.title || 'Sans titre', artist: tags.artist || (!tags.title && guess.artist) || 'Artiste inconnu',
-        album: tags.album || '', no: tags.no, cover: await shrink(tags.cover), added,
+        album: tags.album || '', no: tags.no, lyrics: tags.lyrics || '', cover: await shrink(tags.cover), added,
       }, new Blob([await f.arrayBuffer()], { type: TYPES[ext] }));
       ok++;
     } catch (e) {
@@ -370,6 +371,7 @@ audio.onplay = audio.onpause = () => {
   }
   if ('mediaSession' in navigator) navigator.mediaSession.playbackState = playing ? 'playing' : 'paused';
   if (!playing) saveTime();
+  keepLit();
 };
 audio.onloadedmetadata = () => {
   if (silent() || !resumeAt) return;
@@ -393,6 +395,7 @@ audio.ontimeupdate = audio.ondurationchange = () => {
   if (silent() || !current()) return;
   syncLoop();
   showTime();
+  followLyrics();
   const d = audio.duration, at = audio.currentTime;
   if (!Number.isFinite(d) || !d) return;
   if (d - at < 20) prepareNext(); // au cas où la suivante n'est pas encore prête
@@ -599,6 +602,7 @@ function renderFull() {
     <div class="top"><button class="icon" data-act="closefull" aria-label="Fermer le lecteur">${icon('close')}</button><p class="cut">${esc(t.album || 'Lecture en cours')}</p>
       <button class="icon" data-act="menu" data-id="${esc(t.id)}" aria-label="Options">${icon('more')}</button></div>
     <div class="art">${img(cover(t))}</div>
+    <div class="lyrics" tabindex="-1"></div>
     <div class="in">
       <div class="title"><div><h2 class="cut">${esc(t.title)}</h2><p class="cut">${esc(t.artist)}</p></div>
         <button class="icon end" data-act="fav" data-id="${esc(t.id)}" aria-label="Favori">${icon('heart')}</button></div>
@@ -612,9 +616,72 @@ function renderFull() {
         <button class="icon" data-act="repeat">${icon('repeat')}<sup>1</sup></button>
       </div>
       <div class="extra"><button class="icon" data-act="sleep" aria-label="Minuteur de sommeil">${icon('moon')}</button>
+        <button class="icon" data-act="lyrics" aria-label="Paroles">${icon('words')}</button>
         <button class="icon" data-act="queue" aria-label="À suivre">${icon('list')}</button></div></div>`;
   syncFull();
+  if (reading) showLyrics();
 }
+
+/* ---------- Paroles ---------- */
+
+let reading = false, lines = [], line = -1, handled = 0, lamp = null; // handled : dernier défilement à la main
+async function showLyrics(state = '') {
+  const t = current();
+  if (t.lyrics === undefined) { // importée avant l'arrivée des paroles : elles sont peut-être dans le fichier
+    const blob = await read('files', s => s.get(t.id)).catch(() => null);
+    if (blob) {
+      t.lyrics ??= (await readTags(blob)).lyrics || '';
+      saveTrack(t)?.catch(e => console.warn(e));
+    }
+  }
+  const box = full.querySelector('.lyrics');
+  if (t !== current() || !reading || !box) return;
+  lines = parseLyrics(t.lyrics || '');
+  line = -1;
+  handled = 0;
+  const id = `data-id="${esc(t.id)}"`, paste = text => `<button class="btn small" data-act="writelyrics" ${id}>${icon('edit')}${text}</button>`;
+  if (!lines.length) {
+    const say = {
+      '': ['Pas encore de paroles', 'La recherche envoie le titre et l’artiste au site LRCLIB. Les paroles trouvées restent ensuite sur ton téléphone.'],
+      wait: ['Recherche des paroles…', ''],
+      none: ['Paroles introuvables', 'Vérifie le titre et l’artiste dans « Modifier les infos », ou colle les paroles toi-même.'],
+      off: ['Recherche impossible', 'Vérifie ta connexion internet, puis réessaie.'],
+    }[state];
+    box.innerHTML = `<div class="nolyrics" role="status"><h3>${say[0]}</h3><p>${say[1]}</p>${state === 'wait' ? '' : `<button class="btn" data-act="findlyrics" ${id}>${icon('search')}${state ? 'Réessayer' : 'Chercher les paroles'}</button>${paste('Coller les paroles')}`}</div>`;
+    return;
+  }
+  const synced = lines[0].at !== null;
+  box.classList.toggle('synced', synced);
+  box.innerHTML = lines.map((l, i) => (synced ? `<button class="line" data-act="line" data-i="${i}">${esc(l.text) || '♪'}</button>` : `<p class="line">${esc(l.text) || '&nbsp;'}</p>`)).join('') + paste('Modifier les paroles');
+  box.scrollTop = 0;
+  followLyrics();
+}
+function followLyrics() {
+  if (!reading || !full.open || !lines.length || lines[0].at === null) return;
+  const i = lineAt(lines, now() + 0.2), box = full.querySelector('.lyrics');
+  if (i === line) return;
+  const all = box.querySelectorAll('.line');
+  all[line]?.removeAttribute('aria-current');
+  all[i]?.setAttribute('aria-current', 'true');
+  line = i;
+  if (Date.now() - handled < 4000) return; // tu fais défiler toi-même : on te laisse lire
+  const to = all[Math.max(0, i)];
+  box.scrollTo({ top: to.offsetTop - box.clientHeight * 0.35, behavior: calm.matches ? 'auto' : 'smooth' });
+}
+for (const type of ['touchstart', 'touchmove', 'touchend', 'wheel']) full.addEventListener(type, e => { if (e.target.closest('.lyrics')) handled = Date.now(); }, { passive: true });
+// L'écran reste allumé pendant que tu lis
+async function keepLit() {
+  const on = () => reading && full.open && !audio.paused && !document.hidden;
+  if (!on()) { lamp?.release?.(); lamp = null; return; }
+  if (lamp || !navigator.wakeLock) return;
+  lamp = {};
+  const got = lamp = await navigator.wakeLock.request('screen').catch(() => null);
+  got?.addEventListener('release', () => { if (lamp === got) lamp = null; });
+  if (!on()) keepLit();
+}
+full.addEventListener('close', keepLit);
+document.addEventListener('visibilitychange', keepLit);
+
 // Met les boutons à jour sans redessiner le lecteur (la pochette ne clignote pas)
 function syncFull() {
   if (!full.firstChild || !current()) return;
@@ -622,6 +689,8 @@ function syncFull() {
   on('shuffle', shuffle);
   on('fav', Boolean(current().fav));
   on('sleep', Boolean(sleep));
+  on('lyrics', reading);
+  full.classList.toggle('reading', reading);
   on('repeat', repeat !== 'off');
   b('repeat').setAttribute('aria-label', `Répétition : ${{ off: 'désactivée', all: 'toute la liste', one: 'ce titre' }[repeat]}`);
   b('repeat').querySelector('sup').hidden = repeat !== 'one';
@@ -630,7 +699,7 @@ function syncFull() {
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 if (document.startViewTransition) document.documentElement.classList.add('vt');
 const morph = change => { if (document.startViewTransition && !calm.matches) document.startViewTransition(change).ready.catch(() => {}); else change(); };
-const openFull = () => { if (full.open || !current()) return; renderFull(); full.showModal(); };
+const openFull = () => { if (full.open || !current()) return; renderFull(); full.showModal(); keepLit(); };
 const closeFull = () => { full.close(); full.style.removeProperty('--dy'); };
 
 const closeBtn = `<div class="top"><button class="icon" data-act="closesheet" aria-label="Fermer">${icon('close')}</button></div>`;
@@ -706,6 +775,20 @@ const actions = {
     saveQueue();
   },
   repeat: () => { repeat = { off: 'all', all: 'one', one: 'off' }[repeat]; syncFull(); prepareNext(); saveQueue(); },
+  lyrics: () => { reading = !reading; syncFull(); keepLit(); if (reading) return showLyrics(); },
+  line: d => { handled = 0; seekTo(lines[d.i].at); followLyrics(); },
+  findlyrics: async d => {
+    const t = lib.get(d.id), known = t.artist !== 'Artiste inconnu';
+    showLyrics('wait');
+    let text = '', state = 'none';
+    try { text = await findLyrics({ title: t.title, artist: known ? t.artist : '', length: length() }); } catch (e) { console.warn(e); state = 'off'; }
+    if (text) { t.lyrics = text; await saveTrack(t); }
+    if (t === current() && reading) return showLyrics(state);
+  },
+  writelyrics: d => {
+    const t = lib.get(d.id);
+    openSheet(`<h2>Paroles</h2><p class="sub cut">${esc(t.title)}</p><form data-form="lyrics" data-id="${esc(d.id)}"><textarea class="field" name="lyrics" rows="12" placeholder="Colle les paroles ici" aria-label="Paroles" autocapitalize="sentences">\n${esc(t.lyrics || '')}</textarea><div class="btns"><button class="btn green">Enregistrer</button></div></form>`);
+  },
   queue: openQueue,
   jump: d => { pos = Number(d.i); sheet.close(); return load(); },
   unqueue: d => { unqueue(d.id); openQueue(); },
@@ -832,6 +915,13 @@ const forms = {
     const p = playlists.find(x => x.id === id);
     p.name = v.name;
     await savePlaylist(p);
+  },
+  lyrics: async (v, id) => {
+    const t = lib.get(id);
+    await saveTrack({ ...t, lyrics: v.lyrics });
+    t.lyrics = v.lyrics;
+    if (reading && t === current()) showLyrics();
+    toast(v.lyrics ? 'Paroles enregistrées.' : 'Paroles effacées.');
   },
   info: async (v, id) => {
     const t = Object.assign(lib.get(id), v);

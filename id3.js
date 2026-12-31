@@ -1,4 +1,4 @@
-// Lit titre, artiste, album, numéro de piste et pochette dans un MP3 (ID3v2), un M4A (achats iTunes) ou un FLAC.
+// Lit titre, artiste, album, numéro de piste, paroles et pochette dans un MP3 (ID3v2), un M4A (achats iTunes) ou un FLAC.
 
 const ENC = ['windows-1252', 'utf-16', 'utf-16be', 'utf-8'];
 const clean = s => s.replace(/\0[\s\S]*$/, '').trim();
@@ -35,6 +35,15 @@ function picture(b, v22) {
   return new Blob([b.subarray(i + (wide ? 2 : 1))], { type });
 }
 
+// Encodage, langue sur 3 lettres, description, puis les paroles
+function words(b) {
+  const wide = b[0] === 1 || b[0] === 2;
+  let i = 4;
+  while (i < b.length && (b[i] || (wide && b[i + 1]))) i += wide ? 2 : 1;
+  const d = b.subarray(i + (wide ? 2 : 1));
+  return clean(new TextDecoder(b[0] === 1 && d[0] === 0xfe && d[1] === 0xff ? 'utf-16be' : ENC[b[0]] || 'utf-8').decode(d));
+}
+
 // Fin de la zone, remplissage ou début d'une autre information
 const frameAt = (b, i) => i === b.length || (i < b.length && (b[i] === 0 ? !b[i + 1] && !b[i + 2] && !b[i + 3] : /^[A-Z][A-Z0-9]{3}$/.test(latin(b.subarray(i, i + 4)))));
 
@@ -64,6 +73,7 @@ async function readId3(file, head) {
     else if (id === 'TRCK' || id === 'TRK') track = text();
     else if (id === 'TPOS' || id === 'TPA') disc = text();
     else if ((id === 'APIC' || id === 'PIC') && !out.cover) out.cover = picture(data, v22);
+    else if ((id === 'USLT' || id === 'ULT') && !out.lyrics) out.lyrics = words(data);
     i += header + size;
   }
   const no = rank(track, disc);
@@ -100,6 +110,7 @@ async function readM4a(file) {
         if (name === '©nam') out.title = text();
         else if (name === '©ART') out.artist = text();
         else if (name === '©alb') out.album = text();
+        else if (name === '©lyr') out.lyrics = text();
         else if (name === 'trkn') track = value[3];
         else if (name === 'disk') disc = value[3];
         else if (name === 'covr') out.cover = new Blob([value], { type: data[3] === 14 ? 'image/png' : 'image/jpeg' });
@@ -134,6 +145,8 @@ async function readFlac(file) {
     pos += 4 + size;
   }
   for (const k of ['title', 'artist', 'album']) if (info[k]) out[k] = info[k];
+  const lyrics = info.syncedlyrics || info.lyrics || info.unsyncedlyrics;
+  if (lyrics) out.lyrics = lyrics;
   const no = rank(info.tracknumber, info.discnumber);
   if (no) out.no = no;
   return out;
