@@ -309,6 +309,8 @@ function broken(play = true) {
   const t = current();
   fails++;
   if (nextPos() < 0 || fails >= queue.length) {
+    audio.pause(); // sinon la chanson d'avant continue sous le mauvais titre
+    audio.removeAttribute('src');
     showTrack();
     return toast(`« ${t.title} » ne peut pas être lu. Supprime ce titre puis réimporte-le.`);
   }
