@@ -214,7 +214,8 @@ async function importFiles(files) {
 /* ---------- Lecture ---------- */
 
 let base = [], queue = [], pos = -1, shuffle = false, repeat = 'off', ticket = 0, unlocked = false;
-let currentUrl = '', prepared = null; // prepared : titre suivant déjà prêt, pour enchaîner écran verrouillé
+const AHEAD = 20, urls = new Map(); // chansons autour de celle qui passe, déjà prêtes : écran éteint, iOS peut bloquer la lecture du stockage
+let preparing = '', wanted = false, movedAt = 0, stuck = false, tries = 0; // wanted : la musique doit jouer ; movedAt : dernier déplacement ou changement de chanson
 let resumeAt = 0, lastLength = 0, fails = 0, counted = 0, lastSave = 0, seeking = false;
 let lastAt = 0; // dernière position connue, pour repérer la fin d'une chanson
 let scrub = null; // doigt posé sur la barre de lecture
@@ -249,36 +250,40 @@ function nextPos() {
   return repeat === 'all' && queue.length ? 0 : -1;
 }
 async function prepareNext() {
-  const t = queue[nextPos()];
-  if (prepared && prepared.id === t?.id) return;
-  if (prepared) { URL.revokeObjectURL(prepared.url); prepared = null; }
-  if (!t || t === current()) return;
-  const mine = ticket, blob = await read('files', s => s.get(t.id)).catch(() => null);
-  if (mine === ticket && blob && !prepared && queue[nextPos()]?.id === t.id) prepared = { id: t.id, url: URL.createObjectURL(blob) };
+  const ids = new Set(queue.slice(Math.max(0, pos - 2), pos + 1 + AHEAD).map(t => t.id));
+  if (repeat === 'all') for (const t of queue.slice(0, Math.max(0, pos + 1 + AHEAD - queue.length))) ids.add(t.id);
+  for (const [id, url] of urls) if (!ids.has(id)) { URL.revokeObjectURL(url); urls.delete(id); }
+  const missing = [...ids].filter(id => !urls.has(id)), key = missing.join();
+  if (!key || key === preparing) return;
+  preparing = key;
+  let got = [];
+  await read('files', s => { got = missing.map(id => s.get(id)); }).catch(() => { got = []; });
+  if (key !== preparing) return; // la file a changé entre-temps
+  preparing = '';
+  got.forEach((g, i) => { if (!urls.has(missing[i])) urls.set(missing[i], g.result ? URL.createObjectURL(g.result) : ''); });
 }
 async function load(play = true, at = 0) {
   const t = current(), mine = ++ticket;
-  let src;
-  if (prepared?.id === t.id) {
-    src = prepared.url;
-    prepared = null;
-  } else {
+  let src = urls.get(t.id);
+  note(`titre ${pos + 1}/${queue.length}${src ? '' : ', pas prêt'}`);
+  if (!src) {
     // iOS n'autorise la lecture que pendant l'appui : on débloque le lecteur avant d'attendre le fichier.
     if (play && !unlocked) { audio.src = SILENCE; audio.play().catch(() => {}); }
     const blob = await read('files', s => s.get(t.id)).catch(e => { console.error(e); return null; });
     if (mine !== ticket) return;
     if (!blob) return broken(play);
     src = URL.createObjectURL(blob);
+    if (urls.get(t.id)) URL.revokeObjectURL(urls.get(t.id));
+    urls.set(t.id, src);
   }
-  const old = currentUrl;
-  currentUrl = src;
   resumeAt = at;
   if (!at) { lastLength = 0; progress(0); }
   lastAt = 0;
+  movedAt = Date.now();
+  tries = 0;
   if (play && !silent()) audio.pause(); // une pause garde le son de l'appli ouvert, une vraie fin le ferme
   audio.src = src;
   syncLoop();
-  if (old) URL.revokeObjectURL(old);
   if (play) {
     start();
     t.played = Date.now();
@@ -292,25 +297,56 @@ async function load(play = true, at = 0) {
 // Écran verrouillé, iOS ferme le son de l'appli dès qu'une chanson se termine, et la suivante reste muette.
 // La chanson est donc lue en boucle : quand elle repart à zéro, on enchaîne sans qu'elle se soit jamais terminée.
 const syncLoop = () => { audio.loop = sleep !== 'end' && (repeat === 'one' || nextPos() >= 0); };
-const goTo = at => { lastAt = at; audio.currentTime = at; }; // déplacement voulu, à ne pas prendre pour une fin
-function looped() {
+const goTo = at => { lastAt = at; movedAt = Date.now(); audio.currentTime = at; }; // déplacement voulu, à ne pas prendre pour une fin
+function looped(e) {
   if (silent() || !current()) return;
   const from = lastAt, at = lastAt = audio.currentTime;
-  if (!audio.loop || at > 1.5 || from - at < Math.min(2, (audio.duration || 4) / 2)) return;
+  if (!audio.loop || at > 1.5) return;
+  // Retour au début que personne n'a demandé, même si la position n'était plus suivie (écran éteint)
+  const alone = e?.type === 'seeking' && Date.now() - movedAt > 2000;
+  if (!alone && from - at < Math.min(2, (audio.duration || 4) / 2)) return;
+  movedAt = Date.now();
+  note('fin de chanson');
   if (repeat === 'one' || queue[nextPos()] === current()) counted = 0; else skip(1, true);
 }
 audio.onseeking = looped;
 const start = () => {
   if (typeof sleep === 'number' && Date.now() >= sleep) { sleep = null; syncFull(); } // minuteur dépassé pendant une pause
-  return audio.play().catch(e => { if (e.name === 'NotAllowedError') toast('Appuie sur lecture pour démarrer.'); });
+  wanted = true;
+  const mine = ticket;
+  return audio.play().catch(e => {
+    if (mine !== ticket || !wanted) return;
+    note(`lecture refusée : ${e.name}`);
+    if (document.hidden) return rescue();
+    if (e.name === 'NotAllowedError') toast('Appuie sur lecture pour démarrer.');
+  });
 };
+const rest = () => { wanted = stuck = false; audio.pause(); }; // pause voulue
+// Écran éteint, iOS refuse parfois de lancer la chanson suivante : on insiste, puis on reprend au retour dans l'appli
+function rescue() {
+  stuck = true;
+  const mine = ticket;
+  if (tries++ < 8) setTimeout(() => { if (mine === ticket && wanted && audio.paused) start(); }, 400 * tries);
+}
+document.addEventListener('visibilitychange', () => {
+  if (current() && (wanted || !document.hidden)) note(document.hidden ? 'appli quittée ou écran éteint' : `retour dans l’appli, ${audio.paused ? 'en pause' : 'musique en cours'}`);
+  if (!document.hidden && stuck && wanted && audio.paused) { tries = 0; start(); }
+});
+
+// Petit journal de lecture, gardé sur le téléphone : sert à comprendre un arrêt écran éteint
+let journal = kept('journal');
+if (!Array.isArray(journal)) journal = [];
+function note(text) {
+  journal = [...journal.slice(-79), `${new Date().toLocaleTimeString('fr')} ${document.hidden ? '●' : '○'} ${text}`];
+  keep('journal', journal);
+}
 
 // Fichier abîmé ou disparu : la musique continue avec la suivante
 function broken(play = true) {
   const t = current();
   fails++;
   if (nextPos() < 0 || fails >= queue.length) {
-    audio.pause(); // sinon la chanson d'avant continue sous le mauvais titre
+    rest(); // sinon la chanson d'avant continue sous le mauvais titre
     audio.removeAttribute('src');
     showTrack();
     return toast(`« ${t.title} » ne peut pas être lu. Supprime ce titre puis réimporte-le.`);
@@ -335,7 +371,7 @@ function stop() {
   ticket++;
   base = queue = [];
   pos = -1;
-  audio.pause();
+  rest();
   audio.removeAttribute('src');
   mini.hidden = true;
   if (full.open) closeFull();
@@ -353,15 +389,17 @@ function unqueue(id) {
   pos %= queue.length;
   load(playing);
 }
-const toggle = () => { if (!current()) return; if (audio.error || !audio.src) load(); else if (audio.paused) start(); else audio.pause(); };
+const toggle = () => { if (!current()) return; if (audio.error || !audio.src) load(); else if (audio.paused) start(); else rest(); };
 
 audio.onended = () => {
   if (silent()) return;
+  note('fin réelle');
+  if (nextPos() < 0 || sleep === 'end') wanted = false;
   if (sleep === 'end') { sleep = null; syncFull(); return; }
   if (repeat === 'one' || (repeat === 'all' && queue.length === 1)) { counted = 0; goTo(0); start(); } else skip(1, true);
 };
-audio.onerror = () => { if (current() && !silent() && audio.hasAttribute('src')) broken(); };
-audio.onplaying = () => { unlocked = true; if (!silent()) { fails = 0; lockScreen(); } };
+audio.onerror = () => { if (current() && !silent() && audio.hasAttribute('src')) { note(`fichier illisible (${audio.error?.code})`); URL.revokeObjectURL(urls.get(current().id)); urls.delete(current().id); broken(); } };
+audio.onplaying = () => { unlocked = true; if (!silent()) { fails = 0; stuck = false; lockScreen(); } };
 audio.onplay = audio.onpause = () => {
   const playing = !audio.paused;
   document.body.classList.toggle('is-playing', playing);
@@ -371,6 +409,10 @@ audio.onplay = audio.onpause = () => {
   }
   if ('mediaSession' in navigator) navigator.mediaSession.playbackState = playing ? 'playing' : 'paused';
   if (!playing) saveTime();
+  if (!playing && wanted && !audio.ended && !silent()) { // pause que personne n'a demandée : appel, autre appli, ou chanson suivante bloquée
+    note('pause imposée par le téléphone');
+    if (document.hidden && Date.now() - movedAt < 5000) rescue();
+  }
   keepLit();
 };
 audio.onloadedmetadata = () => {
@@ -407,7 +449,7 @@ audio.ontimeupdate = audio.ondurationchange = () => {
   }
   if (typeof sleep === 'number' && Date.now() >= sleep) {
     sleep = null;
-    audio.pause();
+    rest();
     syncFull();
   }
   try { navigator.mediaSession?.setPositionState({ duration: d, position: Math.min(at, d) }); } catch { /* durée pas encore connue */ }
@@ -417,7 +459,7 @@ function lockScreen() {
   if (!('mediaSession' in navigator)) return;
   const on = (a, f) => { try { navigator.mediaSession.setActionHandler(a, f); } catch { /* bouton inconnu de ce téléphone */ } };
   on('play', () => { if (current()) start(); });
-  on('pause', () => audio.pause());
+  on('pause', rest);
   on('nexttrack', () => skip(1));
   on('previoustrack', () => skip(-1));
   on('seekto', e => goTo(e.seekTime));
@@ -540,7 +582,8 @@ function renderLibrary() {
   return `<div class="head"><h1>Bibliothèque</h1><button class="icon end" data-act="newlist" aria-label="Créer une playlist">${icon('plus')}</button></div>
     ${chipRow('chip', 'Filtrer', [['list', 'Playlists'], ['album', 'Albums'], ['artist', 'Artistes']], chip)}
     ${items.length ? pageRows(items) : empty('Rien ici pour l’instant', 'Importe des chansons pour remplir ta bibliothèque.')}
-    <p id="space" class="sub"></p>`;
+    <p id="space" class="sub"></p>
+    ${lib.size ? '<button class="btn small journal-btn" data-act="journal">Journal de lecture</button>' : ''}`;
 }
 
 function renderDetail(p) {
@@ -619,7 +662,8 @@ function renderFull() {
         <button class="icon" data-act="lyrics" aria-label="Paroles">${icon('words')}</button>
         <button class="icon" data-act="queue" aria-label="À suivre">${icon('list')}</button></div></div>`;
   syncFull();
-  if (reading) showLyrics();
+  lines = [];
+  if (reading && !document.hidden) showLyrics();
 }
 
 /* ---------- Paroles ---------- */
@@ -658,7 +702,7 @@ async function showLyrics(state = '') {
   followLyrics();
 }
 function followLyrics() {
-  if (!reading || !full.open || !lines.length || lines[0].at === null) return;
+  if (!reading || document.hidden || !full.open || !lines.length || lines[0].at === null) return;
   const i = lineAt(lines, now() + 0.2), box = full.querySelector('.lyrics');
   if (i === line) return;
   const all = box.querySelectorAll('.line');
@@ -681,7 +725,7 @@ async function keepLit() {
   if (!on()) keepLit();
 }
 full.addEventListener('close', keepLit);
-document.addEventListener('visibilitychange', keepLit);
+document.addEventListener('visibilitychange', () => { keepLit(); if (!document.hidden && reading && full.open && current()) { if (lines.length) followLyrics(); else showLyrics(); } });
 
 // Met les boutons à jour sans redessiner le lecteur (la pochette ne clignote pas)
 function syncFull() {
@@ -792,6 +836,11 @@ const actions = {
   writelyrics: d => {
     const t = lib.get(d.id);
     openSheet(`<h2>Paroles</h2><p class="sub cut">${esc(t.title)}</p><form data-form="lyrics" data-id="${esc(d.id)}"><textarea class="field" name="lyrics" rows="12" placeholder="Colle les paroles ici" aria-label="Paroles" autocapitalize="sentences">\n${esc(t.lyrics || '')}</textarea><div class="btns"><button class="btn green">Enregistrer</button></div></form>`);
+  },
+  journal: () => openSheet(`<h2>Journal de lecture</h2><p class="sub">Si la musique s’arrête écran éteint, touche « Copier » juste après et envoie ce texte.</p><div class="btns"><button class="btn green" data-act="copyjournal">Copier</button></div><pre class="journal">${esc(journal.slice().reverse().join('\n')) || 'Rien pour l’instant.'}</pre>`),
+  copyjournal: async () => {
+    await navigator.clipboard.writeText([navigator.userAgent, navigator.standalone ? 'appli installée' : 'dans le navigateur', ...journal].join('\n'));
+    toast('Journal copié.');
   },
   queue: openQueue,
   jump: d => { pos = Number(d.i); sheet.close(); return load(); },
@@ -1067,7 +1116,7 @@ if (last) {
 // Mise à jour : la nouvelle version s'installe seule dès que rien n'est en cours
 const sw = navigator.serviceWorker;
 let controlled = Boolean(sw?.controller), fresh = false;
-const refresh = () => { if (fresh && audio.paused && !importing && !document.querySelector('dialog[open], input:focus')) location.reload(); };
+const refresh = () => { if (fresh && audio.paused && !document.hidden && !importing && !document.querySelector('dialog[open], input:focus')) location.reload(); };
 sw?.addEventListener('controllerchange', () => { fresh = controlled; controlled = true; refresh(); });
 sw?.register('sw.js').catch(e => console.error(e));
 document.addEventListener('visibilitychange', () => {
